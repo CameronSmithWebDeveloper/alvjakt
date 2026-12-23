@@ -545,6 +545,8 @@ function resize() {
 addEventListener('resize', resize);
 
 let lostT = 0;
+let unsure = false;
+let fault = false;
 function step(dt, frame) {
   if (mode === 'menu') {
     const t = performance.now() / 1000;
@@ -560,12 +562,11 @@ function step(dt, frame) {
   }
   if (xr) {
     const pose = frame?.getViewerPose(renderer.xr.getReferenceSpace());
-    // Without real tracking, freeze everything rather than let the elf wander off
-    if (!pose || pose.emulatedPosition) {
-      if ((lostT += dt) > 1) say('The phone has lost its bearings. Point it at trees or something with detail.', 1);
-      return;
-    }
-    lostT = 0;
+    if (!pose) return; // the camera has not started yet
+    // Phones are often briefly unsure of their position. Carry on, just do not measure the ground meanwhile
+    unsure = !!pose.emulatedPosition;
+    lostT = unsure ? lostT + dt : 0;
+    if (lostT > 4 && msgT <= 0) { say('Point the phone at trees or something with detail.', 2); lostT = 0; }
     const view = pose.views?.[0];
     lastView.projection.fromArray(view?.projectionMatrix ?? camera.projectionMatrix.elements);
     lastView.pose.fromArray(view?.transform?.matrix ?? camera.matrixWorld.elements);
@@ -574,8 +575,8 @@ function step(dt, frame) {
   } else practiceWalk(dt);
 
   updatePlayer(dt);
-  if (xr) senseGround(dt, frame);
-  if (mode === 'start' && (startT += dt) > (xr ? 2.2 : 0.3)) meetElf();
+  if (xr && !unsure) senseGround(dt, frame);
+  if (mode === 'start' && (startT += dt) > (xr ? 1.5 : 0.3)) meetElf();
   updateElf(dt);
   if (xr) {
     // Body points only: feet in snow give false readings
@@ -591,7 +592,11 @@ let last = 0;
 renderer.setAnimationLoop((now, frame) => {
   const dt = Math.min(0.05, (now - last) / 1000 || 0);
   last = now;
-  step(dt, frame);
+  // One bad frame must never stop the game: an error here would otherwise end the loop for good
+  try { step(dt, frame); } catch (err) {
+    console.error(err);
+    if (!fault) { fault = true; say(`Something went wrong: ${err.message}`, 6); }
+  }
   renderer.render(scene, camera);
 });
 
