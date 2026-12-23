@@ -1,13 +1,18 @@
 import * as THREE from 'three';
-import { Elf, GLOW, drawRune } from './elf.js?v=3';
-import { depth, isBehind, occlude, resetDepth, setOcclusion, updateDepth } from './occlusion.js?v=3';
+import { Elf, GLOW, drawRune } from './elf.js?v=4';
+import { depth, depthAt, isBehind, occlude, resetDepth, setOcclusion, updateDepth } from './occlusion.js?v=4';
+import {
+  addObstacle, canWalk, clearLine, inSight, isSolid, nav, nearestSpot, pickSpot, planEscape,
+  rebuildMap, resetMap, scanRoom, seeFloor, seeFloorLine, walkFromPlayer,
+} from './nav.js?v=4';
 import * as sfx from './sound.js';
 
 // ---------- Tuning ----------
-const HUNT_TIME = 90;       // seconds for all three catches
+const HUNT_TIME = 120;      // seconds for all three catches
 const REACH = 0.9;          // metres from phone to elf for a grab
 const AIM = 0.36;           // radians off centre that still counts
 const DODGE_COST = 1.3;     // stamina an elf spends slipping a grab
+const MAX_HIDE = 10;        // seconds out of sight before it must show itself
 const DECOY_PENALTY = 5;    // seconds lost for grabbing an illusion
 const ROUNDS = [
   { speed: 1.0, stamina: 6, rest: 2.2, blink: 0, decoys: 0, intro: 'There! Chase it until it tires, then get close and tap to grab.' },
@@ -114,6 +119,31 @@ arena.add(world);
     q.identity();
   }
   world.add(trunks, needles);
+}
+// Boulders to run around in practice, standing in for furniture
+const rocks = new THREE.Group();
+arena.add(rocks);
+const rockGeo = new THREE.DodecahedronGeometry(1, 1);
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x66716c, roughness: 1, flatShading: true });
+function layRocks() {
+  rocks.clear();
+  resetMap(0);
+  seeFloor(0, 0, radius * 2);
+  const n = radius > 2 ? 11 : 5;
+  for (let i = 0; i < n; i++) {
+    const a = ((i + rand(0.2, 0.8)) / n) * Math.PI * 2;
+    const d = radius * 2 * rand(0.35, 0.68);
+    const r = rand(0.35, 0.55);
+    const h = rand(1.2, 1.7);
+    const m = new THREE.Mesh(rockGeo, rockMat);
+    m.position.set(Math.sin(a) * d, h * 0.35, Math.cos(a) * d);
+    m.scale.set(r, h * 0.65, r);
+    m.rotation.y = a * 3;
+    m.castShadow = m.receiveShadow = true;
+    rocks.add(m);
+    addObstacle(m.position.x, m.position.z, r, h);
+  }
+  rebuildMap(0, 0);
 }
 const dusk = new THREE.Color(0x6f8f90);
 const duskFog = new THREE.Fog(0x6f8f90, 5, 22);
@@ -229,6 +259,7 @@ class Runner {
     Object.assign(this, {
       x, z, cfg, active: true, state: 'taunt', stateT: 0, stamina: cfg.stamina, vel: 0, dash: 0,
       blinkCd: 2.5, thinkT: 0, stepAt: 0, side: 1, dir: Math.random() * 7, dissolveTo: 0, blinking: null, hold: 0.35,
+      path: null, lostT: 0, hideT: 0, show: false,
     });
     this.elf.dissolve.value = 1;
     burst(x, z, 50);
@@ -240,27 +271,66 @@ class Runner {
     burst(this.x, this.z, 80);
   }
 
-  // Score directions by how far they lead from the player while staying in the circle.
-  think(p, others) {
-    let best = -1e9;
-    let pick = this.dir;
-    for (let i = 0; i < 20; i++) {
-      const a = (i / 20) * Math.PI * 2;
-      const dx = Math.sin(a);
-      const dz = Math.cos(a);
-      const nx = this.x + dx * 0.75;
-      const nz = this.z + dz * 0.75;
-      let s = Math.hypot(nx - p.x, nz - p.z);
-      const mid = Math.hypot(this.x + dx * 0.35 - p.x, this.z + dz * 0.35 - p.z);
-      if (mid < 0.8) s -= (0.8 - mid) * 4;
-      s -= Math.max(0, Math.hypot(nx, nz) - (radius - 0.15)) * 5;
-      s += Math.cos(a - this.dir) * 0.22;
-      for (const o of others) if (o !== this && o.active) s -= Math.max(0, 0.9 - Math.hypot(nx - o.x, nz - o.z)) * 0.8;
-      if (s > best) { best = s; pick = a; }
-    }
-    this.dir = pick;
+  // Plan a route round the obstacles to somewhere far away or out of sight
+  think(others) {
+    const o = arena.position;
+    const last = this.path?.at(-1);
+    const path = planEscape(
+      this.x + o.x, this.z + o.z, { x: camPos.x, z: camPos.z }, reachOfElf(),
+      others.filter((r) => r !== this && r.active).map((r) => ({ x: r.x + o.x, z: r.z + o.z })),
+      last && { x: last.x + o.x, z: last.z + o.z }, this.show,
+    );
+    this.path = path && path.map((q) => ({ x: q.x - o.x, z: q.z - o.z }));
   }
 
+  // Head for the furthest point of the route that can be reached in a straight line
+  follow() {
+    const { path } = this;
+    if (!path?.length) return false;
+    const o = arena.position;
+    let i = Math.min(path.length, 14) - 1;
+    while (i > 0 && !clearLine(this.x + o.x, this.z + o.z, path[i].x + o.x, path[i].z + o.z)) i--;
+    this.dir = Math.atan2(path[i].x - this.x, path[i].z - this.z);
+    if (i > 0) path.splice(0, i);
+    if (Math.hypot(path[0].x - this.x, path[0].z - this.z) < 0.09) path.shift();
+    return path.length > 0;
+  }
+
+  blinkTo(spot) {
+    this.blinking = spot;
+    this.path = null;
+    this.dissolveTo = 1;
+    burst(this.x, this.z, 60);
+    sfx.vanish(panOf(this));
+  }
+
+  // Never stay inside furniture or anywhere the player cannot walk to
+  stayReachable(dt) {
+    const o = arena.position;
+    const ok = canWalk(this.x + o.x, this.z + o.z) && walkFromPlayer(this.x + o.x, this.z + o.z) < Infinity;
+    this.lostT = ok ? 0 : this.lostT + dt;
+    if (ok || this.state === 'tired') return ok;
+    const s = nearestSpot(this.x + o.x, this.z + o.z, 0.5);
+    this.stepOff = !!s;
+    if (s && this.lostT < 1.5) { // the map just changed under it: step off
+      this.dir = Math.atan2(s.x - o.x - this.x, s.z - o.z - this.z);
+      this.path = null;
+      return false;
+    }
+    if (this.lostT > 0.6) { this.lostT = 0; this.blinkTo(freeSpot()); }
+    return false;
+  }
+
+  // Slide along obstacles, never into them
+  move(dx, dz) {
+    const o = arena.position;
+    const free = (x, z) => canWalk(x + o.x, z + o.z);
+    if (free(this.x + dx, this.z + dz) || (!free(this.x, this.z) && !isSolid(this.x + dx + o.x, this.z + dz + o.z))) { this.x += dx; this.z += dz; }
+    else if (free(this.x + dx, this.z)) this.x += dx;
+    else if (free(this.x, this.z + dz)) this.z += dz;
+    else if (!free(this.x, this.z)) { this.x += dx; this.z += dz; } // already inside something: let it out
+    else { this.vel *= 0.5; this.thinkT = Math.min(this.thinkT, 0.05); }
+  }
   update(dt, p, others) {
     const { elf } = this;
     const d = elf.dissolve;
@@ -282,42 +352,47 @@ class Runner {
           burst(this.x, this.z, 50);
           this.dissolveTo = 0;
         }
-      } else if (this.state === 'taunt') {
-        this.stamina = Math.min(this.cfg.stamina, this.stamina + dt * 0.12);
-        if (dist < radius * 0.6 + 0.65 && this.stateT > this.hold) this.go('run');
-      } else if (this.state === 'run') {
-        const { blink } = this.cfg;
-        if (blink && dist < 1.3 && this.blinkCd <= 0) {
-          this.blinkCd = blink;
-          this.blinking = farPoint(p);
-          this.dissolveTo = 1;
-          burst(this.x, this.z, 60);
-          sfx.vanish(panOf(this));
+      } else if (game.mode === 'hunt') {
+        const ok = game.waiting || this.stayReachable(dt);
+        const seen = !hidden(this);
+        this.hideT = seen ? 0 : this.hideT + dt;
+        if (seen) this.show = false;
+        else if (this.hideT > MAX_HIDE && !this.show) { this.show = true; this.path = null; if (this.state === 'taunt') this.go('run'); }
+        if (this.blinking) { /* leaving */ } else if (this.state === 'taunt') {
+          this.stamina = Math.min(this.cfg.stamina, this.stamina + dt * 0.12);
+          // Out of sight it waits until you come close; in the open it soon looks for cover
+          if (!ok && !game.waiting) want = this.stepOff ? 0.6 : 0;
+          else if (this.stateT > this.hold && (dist < (seen ? 1.7 : 1.2) || (seen && this.stateT > this.hold + 1.3))) this.go('run');
+        } else if (this.state === 'run') {
+          const { blink } = this.cfg;
+          if (blink && dist < 1.3 && this.blinkCd <= 0) {
+            this.blinkCd = blink;
+            this.blinkTo(freeSpot());
+          } else {
+            const chased = dist < 2.1 || this.dash > 0;
+            if (ok && (this.thinkT -= dt) <= 0) { this.thinkT = 0.35; this.think(others); }
+            const going = ok ? this.follow() : this.stepOff;
+            if (going) want = this.cfg.speed * speedScale() * (this.dash > 0 ? 1.7 : chased ? 1 : 0.6);
+            this.stamina -= dt * (chased ? 1 : 0.35);
+            if (this.stamina <= 0 && this.dash <= 0 && ok) {
+              this.go('tired');
+              if (this.real && game.round === 0) say('It is out of breath. Grab it now!', 1.8);
+            } else if (!going && this.stateT > 0.3) this.go('taunt');
+          }
+        } else if (this.state === 'tired' && this.stateT > this.cfg.rest * (radius > 2 ? 1.6 : 1)) {
+          this.stamina = this.cfg.stamina;
+          this.dash = 0.4;
+          this.go('run');
         }
-        if ((this.thinkT -= dt) <= 0) { this.thinkT = 0.12; this.think(p, others); }
-        want = this.cfg.speed * speedScale() * (this.dash > 0 ? 1.7 : 1);
-        this.stamina -= dt;
-        if (dist > radius * 0.8 + 1.0 && this.stateT > 0.8) this.go('taunt');
-        else if (this.stamina <= 0 && this.dash <= 0) {
-          this.go('tired');
-          if (this.real && game.round === 0) say('It is out of breath. Grab it now!', 1.8);
-        }
-      } else if (this.state === 'tired' && this.stateT > this.cfg.rest * (radius > 2 ? 1.6 : 1)) {
-        this.stamina = this.cfg.stamina;
-        this.dash = 0.4;
-        this.go('run');
       }
     }
-
     this.vel += (want - this.vel) * (1 - Math.exp(-dt * 9));
     const face = this.vel > 0.25 ? this.dir : toPlayer;
     const turn = Math.atan2(Math.sin(face - this.heading), Math.cos(face - this.heading));
     this.heading += turn * (1 - Math.exp(-dt * 11));
-    if (this.vel > 0.02) {
-      this.x += Math.sin(this.heading) * this.vel * dt;
-      this.z += Math.cos(this.heading) * this.vel * dt;
-      const r = Math.hypot(this.x, this.z);
-      if (r > radius) { this.x *= radius / r; this.z *= radius / r; }
+    if (this.vel > 0.02 && !this.blinking) {
+      const v = this.vel * dt * Math.max(0.15, Math.cos(turn)); // slow down for sharp corners
+      this.move(Math.sin(this.heading) * v, Math.cos(this.heading) * v);
     }
 
     if (this.active && this.vel > 0.3 && (this.stepAt += this.vel * dt) > 0.33) {
@@ -341,6 +416,7 @@ class Runner {
     this.stamina -= DODGE_COST;
     this.dash = 0.55;
     this.thinkT = 0;
+    this.path = null;
     if (this.state === 'taunt') this.go('run');
   }
 
@@ -352,20 +428,15 @@ const decoys = [new Runner(false), new Runner(false)];
 const all = [real, ...decoys];
 
 const speedScale = () => (radius > 2 ? 1.3 : 1);
-function farPoint(p, min = 0) {
-  let best = { x: 0, z: 0 };
-  let score = -1;
-  for (let i = 0; i < 14; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const r = radius * rand(0.65, 0.95);
-    const c = { x: Math.sin(a) * r, z: Math.cos(a) * r };
-    const s = Math.hypot(c.x - p.x, c.z - p.z) + rand(0, 0.5)
-      - all.reduce((n, o) => n + (o.active ? Math.max(0, min - Math.hypot(c.x - o.x, c.z - o.z)) * 3 : 0), 0);
-    if (s > score || i === 0) { score = s; best = c; }
-  }
-  return best;
+const reachOfElf = () => radius * 2; // how far from you it will stray
+// Somewhere open, reachable and not on top of the player
+function freeSpot() {
+  const o = arena.position;
+  const others = all.filter((r) => r.active).map((r) => ({ x: r.x + o.x, z: r.z + o.z }));
+  const f = facing();
+  const s = pickSpot({ x: camPos.x, z: camPos.z }, reachOfElf(), others) ?? { x: camPos.x + f.x * 0.9, z: camPos.z + f.z * 0.9 };
+  return { x: s.x - o.x, z: s.z - o.z };
 }
-
 // ---------- Player ----------
 const camPos = new THREE.Vector3();
 const camQuat = new THREE.Quaternion();
@@ -391,8 +462,16 @@ function aimError(r) {
   }
   return best;
 }
+// Level direction the player is facing
+function facing() {
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camQuat);
+  if (Math.hypot(f.x, f.z) < 0.25) f.set(0, 1, 0).applyQuaternion(camQuat); // phone aimed straight down
+  f.y = 0;
+  return f.normalize();
+}
 // Fully behind real objects, going by three points up its body
 function hidden(r) {
+  if (!game.xr) return !inSight(camPos.x, camPos.z, r.x + arena.position.x, r.z + arena.position.z);
   const seen = [0.25, 0.65, 1.05].map((h) => isBehind(inView(r, h), camera.projectionMatrix)).filter((b) => b !== null);
   return seen.length > 0 && seen.every(Boolean);
 }
@@ -432,8 +511,8 @@ function clearElves() {
 
 function startHunt() {
   clearElves();
-  circle.scale.setScalar(radius);
-  circle.visible = shadowFloor.visible = true;
+  circle.visible = false;
+  shadowFloor.visible = true;
   Object.assign(game, { round: 0, waiting: false, lost: 0, told: false, time: HUNT_TIME, cd: 0, second: Math.ceil(HUNT_TIME) });
   lightRunes(0);
   startRound();
@@ -458,7 +537,7 @@ function startRound() {
   const group = [real, ...decoys.slice(0, cfg.decoys)].sort(() => Math.random() - 0.5);
   for (const r of group) {
     const front = game.xr && game.round === 0;
-    const p = front ? { x: 0, z: 0 } : farPoint(player, 1.2);
+    const p = front ? { x: 0, z: 0 } : freeSpot();
     r.appear(p.x, p.z, cfg);
     if (front) r.hold = 1.5;
   }
@@ -516,16 +595,17 @@ function finish(won) {
   if (won) {
     const used = HUNT_TIME - game.time;
     let best = Infinity;
-    try { best = +(localStorage.getItem('alvjakt-' + radius) || Infinity); } catch { /* storage blocked */ }
+    try { best = +(localStorage.getItem('alvjakt4-' + radius) || Infinity); } catch { /* storage blocked */ }
     const record = used < best;
-    if (record) try { localStorage.setItem('alvjakt-' + radius, used); } catch { /* storage blocked */ }
+    if (record) try { localStorage.setItem('alvjakt4-' + radius, used); } catch { /* storage blocked */ }
     $('endTitle').textContent = 'The elf yields';
     $('endText').textContent = `“I am Alfrothul, and you are quick for a mortal.” Caught three times in ${used.toFixed(1)} s. `
       + (record ? 'Your best hunt yet.' : `Your best is ${best.toFixed(1)} s.`);
     if (game.xr) {
-      const p = farPoint(player);
+      const p = freeSpot();
       real.appear(p.x, p.z, ROUNDS[0]);
     } else {
+      rocks.visible = false;
       real.appear(0, 0, ROUNDS[0]);
       camera.position.set(0, 1.2, 2.1);
       camera.lookAt(0, 0.45, 0);
@@ -539,6 +619,7 @@ function finish(won) {
 }
 
 function goMenu() {
+  rocks.visible = false;
   resetDepth();
   game.xr = false;
   reticle.visible = false;
@@ -557,11 +638,13 @@ function goMenu() {
 function startPractice() {
   sfx.unlock();
   game.xr = false;
-  camera.position.set(0, 1.55, radius);
+  camera.position.set(0, 1.55, 0);
   look.yaw = 0;
   look.pitch = -0.3;
   applyLook();
   readPlayer();
+  layRocks();
+  rocks.visible = true;
   startHunt();
 }
 
@@ -641,24 +724,46 @@ function guessFloor(frame) {
   return y !== undefined && camPos.y - y > 0.7 && camPos.y - y < 2.2 ? y : camPos.y - PHONE_HEIGHT;
 }
 
-// Puts the circle's centre on the floor in front of the player
+const lastView = { projection: new THREE.Matrix4(), pose: new THREE.Matrix4() };
+const map = { scanT: 0, buildT: 0 };
+// Without depth readings, all the elf can be given is an open patch around the start
+const openArea = () => (!game.xr || depth.ready ? null : { x: arena.position.x, z: arena.position.z, r: radius });
+const redrawMap = () => rebuildMap(camPos.x, camPos.z, openArea());
+
+function updateMap(dt) {
+  // A corrected floor height makes every earlier reading wrong
+  if (Math.abs(floor.y - nav.floorY) > 0.1) {
+    resetMap(floor.y);
+    seeFloorLine(camPos.x, camPos.z, real.x + arena.position.x, real.z + arena.position.z);
+  }
+  if ((map.scanT -= dt) <= 0) { map.scanT = 0.12; scanRoom(depthAt, lastView.projection, lastView.pose); }
+  if ((map.buildT -= dt) <= 0) { map.buildT = 0.3; redrawMap(); }
+}
+
+// Finds clear floor in front of the player for the elf to stand on
 function placeArena(y, spot) {
-  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camQuat);
-  if (Math.hypot(f.x, f.z) < 0.25) f.set(0, 1, 0).applyQuaternion(camQuat); // phone aimed straight down
-  f.y = 0;
-  f.normalize();
+  const f = facing();
   const far = spot ? clamp(Math.hypot(spot.x - camPos.x, spot.z - camPos.z), 1.4, 2.2) : 1.7;
-  // Step closer if something real stands between the player and that spot
-  for (const d of [far, 1.3, 1.0, 0.8]) {
+  if (game.mode === 'place') resetMap(y);
+  for (let i = 0; i < 3; i++) scanRoom(depthAt, lastView.projection, lastView.pose);
+  redrawMap();
+  let found = false;
+  for (const d of [far, 1.4, 1.1, 0.9, 0.7]) {
     arena.position.set(camPos.x + f.x * d, y, camPos.z + f.z * d);
     arena.updateMatrixWorld(true);
-    if (!hidden({ x: 0, z: 0 })) break;
+    if ((found = !hidden({ x: 0, z: 0 }) && !isSolid(arena.position.x, arena.position.z))) break;
   }
+  if (!found) {
+    const s = nearestSpot(camPos.x + f.x, camPos.z + f.z, 2);
+    if (s) arena.position.set(s.x, y, s.z);
+    arena.updateMatrixWorld(true);
+  }
+  seeFloorLine(camPos.x, camPos.z, arena.position.x, arena.position.z);
+  redrawMap();
   floor.y = y;
   reticle.visible = false;
   readPlayer();
 }
-
 function updatePlacement(dt, frame) {
   if (!frame.getViewerPose(renderer.xr.getReferenceSpace())) return; // tracking not started
   floor.wait += dt;
@@ -692,7 +797,7 @@ function bringHere() {
   if (game.mode !== 'hunt') return;
   placeArena(floor.y);
   all.filter((r) => r.active).forEach((r, i) => { // the real one is first in the list
-    const p = i ? farPoint(player, 1.2) : { x: 0, z: 0 };
+    const p = i ? freeSpot() : { x: 0, z: 0 };
     const { stamina } = r;
     r.appear(p.x, p.z, r.cfg);
     r.stamina = stamina;
@@ -761,10 +866,12 @@ function updatePractice(dt) {
   const s = (has('KeyD') ? 1 : 0) - (has('KeyA') ? 1 : 0);
   const n = Math.hypot(f, s) || 1;
   const v = (1.5 * speedScale() * dt) / n;
-  camera.position.x += (-Math.sin(look.yaw) * f + Math.cos(look.yaw) * s) * v;
-  camera.position.z += (-Math.cos(look.yaw) * f - Math.sin(look.yaw) * s) * v;
+  const nx = camera.position.x + (-Math.sin(look.yaw) * f + Math.cos(look.yaw) * s) * v;
+  const nz = camera.position.z + (-Math.cos(look.yaw) * f - Math.sin(look.yaw) * s) * v;
+  if (!isSolid(nx, camera.position.z)) camera.position.x = nx;
+  if (!isSolid(camera.position.x, nz)) camera.position.z = nz;
   const r = Math.hypot(camera.position.x, camera.position.z);
-  const max = radius + 0.8;
+  const max = radius * 2;
   if (r > max) { camera.position.x *= max / r; camera.position.z *= max / r; }
   applyLook();
 }
@@ -782,7 +889,7 @@ $('bring').addEventListener('click', bringHere);
 $('practice').addEventListener('click', startPractice);
 $('quit').addEventListener('click', leave);
 $('home').addEventListener('click', leave);
-$('again').addEventListener('click', () => { if (!game.xr) startPractice(); else startHunt(); });
+$('again').addEventListener('click', () => { if (!game.xr) startPractice(); else { placeArena(floor.y); startHunt(); } });
 
 // ---------- Loop ----------
 function resize() {
@@ -842,11 +949,18 @@ function step(dt, frame) {
     const vp = renderer.xr.getCamera().cameras[0]?.viewport;
     const view = frame.getViewerPose(renderer.xr.getReferenceSpace())?.views?.[0];
     const c = renderer.domElement;
+    lastView.projection.fromArray(view?.projectionMatrix ?? camera.projectionMatrix.elements);
+    lastView.pose.fromArray(view?.transform?.matrix ?? camera.matrixWorld.elements);
     updateDepth(frame, view, vp?.z || c.width, vp?.w || c.height);
     setOcclusion(mode !== 'place' && !game.waiting, dt); // always show it until it has been seen once
   }
   if (mode === 'place' && frame) updatePlacement(dt, frame);
-  else if (game.xr && frame) refineFloor(dt, frame);
+  else if (game.xr && frame) { refineFloor(dt, frame); updateMap(dt); }
+  else if (!game.xr && mode === 'hunt' && (map.buildT -= dt) <= 0) { map.buildT = 0.3; redrawMap(); }
+  // Light and shadow follow the player, as the elf is no longer tied to one place
+  shadowFloor.position.set(player.x, 0, player.z);
+  sun.target.position.set(player.x, 0, player.z);
+  sun.position.set(player.x + 2.5, 6, player.z + 2);
 
   if (mode === 'hunt' && game.waiting) checkSight();
   else if (mode === 'hunt') {
@@ -875,5 +989,5 @@ renderer.setAnimationLoop((now, frame) => {
 
 goMenu();
 if (new URLSearchParams(location.search).has('debug')) {
-  window.alv = { depth, hidden, floor, arena, setMode, showWorld, fakeAR: (f) => { hitSource = {}; floorSpace = f; game.xr = true; }, game, real, decoys, all, camera, look, player, keys, step, grab, target, distTo, aimError, renderer, scene, THREE };
+  window.alv = { nav, rocks, canWalk, isSolid, walkFromPlayer, inSight, lastView, depth, hidden, floor, arena, setMode, showWorld, fakeAR: (f) => { hitSource = {}; floorSpace = f; game.xr = true; }, game, real, decoys, all, camera, look, player, keys, step, grab, target, distTo, aimError, renderer, scene, THREE };
 }

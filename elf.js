@@ -1,6 +1,6 @@
 // The alv: a procedural, animated model. No external assets.
 import * as THREE from 'three';
-import { addOcclusion } from './occlusion.js?v=3';
+import { addOcclusion } from './occlusion.js?v=4';
 
 export const GLOW = 0xa8f0d0;
 

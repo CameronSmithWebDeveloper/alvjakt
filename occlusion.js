@@ -106,6 +106,15 @@ export function updateDepth(frame, view, viewW, viewH) {
 }
 
 const v4 = new THREE.Vector4();
+// Metres at a screen position (0..1, from the top left), or 0 when unknown
+export function depthAt(x, y) {
+  if (!depth.ready) return 0;
+  v4.set(x, y, 0, 1).applyMatrix4(uniforms.uOccMat.value);
+  const c = THREE.MathUtils.clamp(Math.floor(v4.x * depth.w), 0, depth.w - 1);
+  const r = THREE.MathUtils.clamp(Math.floor(v4.y * depth.h), 0, depth.h - 1);
+  const d = depth.data[r * depth.w + c];
+  return d < 900 ? d : 0;
+}
 // Is a point (in camera space) behind something real? null when off screen or unknown.
 export function isBehind(p, projection) {
   if (!depth.ready || p.z >= -0.05) return null;
