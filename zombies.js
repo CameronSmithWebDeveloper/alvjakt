@@ -3,14 +3,14 @@ import * as THREE from 'three';
 import { DogModel, ZombieModel } from './creatures.js?v=1';
 import { depth, depthAt, isBehind, occlude, resetDepth, setOcclusion, updateDepth } from './occlusion.js?v=6';
 import {
-  addObstacle, canWalk, clearLine, isSolid, nav, nearestSpot, pathTo, pickSpot, rebuildMap, recentre, resetMap,
+  addObstacle, canWalk, clearLine, isSolid, nav, nearestSpot, openLine, pathTo, pickSpot, rebuildMap, recentre, resetMap,
   scanRoom, seeFloor, seeFloorLine, towardPlayer, walkFromPlayer,
-} from './nav.js?v=6';
+} from './nav.js?v=7';
 import * as sfx from './sound.js?v=6';
 
 // ---------- Tuning ----------
 const LIVES = 3;
-const NEW_EVERY = 30;       // seconds between zombies
+const NEW_EVERY = 10;       // seconds between zombies
 const MOST = 12;            // so the phone keeps up
 const TOUCH = 0.5;          // metres from phone to zombie
 const GRACE = 6;            // seconds you cannot be touched again
@@ -197,11 +197,13 @@ function readPlayer(dt) {
 
 // ---------- Shared movement ----------
 // Slides along obstacles, never into them
+// e.free: crossing floor the phone has not measured, so only known obstacles stop it
 function move(e, dx, dz) {
   const { x, z } = e;
-  if (canWalk(x + dx, z + dz) || (!canWalk(x, z) && !isSolid(x + dx, z + dz))) { e.x += dx; e.z += dz; }
-  else if (canWalk(x + dx, z)) e.x += dx;
-  else if (canWalk(x, z + dz)) e.z += dz;
+  const can = (a, b) => canWalk(a, b) || (e.free && !isSolid(a, b));
+  if (can(x + dx, z + dz) || (!canWalk(x, z) && !isSolid(x + dx, z + dz))) { e.x += dx; e.z += dz; }
+  else if (can(x + dx, z)) e.x += dx;
+  else if (can(x, z + dz)) e.z += dz;
   else if (!canWalk(x, z)) { e.x += dx; e.z += dz; } // already inside something: let it out
   else { e.vel *= 0.5; e.thinkT = Math.min(e.thinkT ?? 0, 0.05); }
 }
@@ -279,11 +281,13 @@ class Zombie {
       depthDown = 1 - clamp(this.t / RISE, 0, 1);
       if (Math.random() < dt * 9) throwEarth(this.x, this.z, 3);
       reach = 1;
-      if (this.t > RISE) this.go('walk');
+      // The phone has just noticed furniture here: come up somewhere else
+      if (isSolid(this.x, this.z)) { if (this.t < 1) this.rise(spawnSpot(this)); else this.go('dig'); }
+      else if (this.t > RISE) this.go('walk');
     } else if (this.state === 'dig') {
       depthDown = clamp(this.t / 2, 0, 1);
       if (Math.random() < dt * 9) throwEarth(this.x, this.z, 3);
-      if (this.t > 2.4) { const s = spawnSpot(this); if (s) this.rise(s); }
+      if (this.t > 2.4) this.rise(spawnSpot(this));
     } else if (this.state === 'down') {
       this.heading += wrap(this.lie - this.heading) * ease(12, dt);
       flail = 1;
@@ -298,10 +302,13 @@ class Zombie {
       const way = towardPlayer(this.x, this.z);
       const close = walkFromPlayer(this.x, this.z) < 0.75;
       let aim = close ? cam : way;
-      this.lostT = way || close ? 0 : this.lostT + dt;
+      this.free = !way && !close && openLine(this.x, this.z, cam.x, cam.z);
+      if (this.free) aim = cam;
+      this.lostT = way || close || this.free ? 0 : this.lostT + dt;
       if (!aim) aim = nearestSpot(this.x, this.z, 0.6);
       // Cut off, or left far behind: go under and come up nearer
-      if (this.lostT > 3 || d > game.cfg.lost) { this.go('dig'); this.lostT = 0; sfx.dig(panOf(this), volOf(this)); }
+      this.stuckT = isSolid(this.x, this.z) ? (this.stuckT ?? 0) + dt : 0;
+      if (this.lostT > 4 || this.stuckT > 0.8 || d > game.cfg.lost) { this.go('dig'); this.lostT = this.stuckT = 0; sfx.dig(panOf(this), volOf(this)); }
       if (d < 0.36) aim = null;
       walk(this, aim, game.cfg.zombie * this.quick * (game.out ? 1 + zombies.length * 0.04 : 1), dt, 4);
       // Shoulder each other aside
@@ -311,7 +318,7 @@ class Zombie {
       }
       reach = clamp(2.4 - d, 0.25, 1);
       if ((this.groanT -= dt) <= 0) { this.groanT = rand(3.5, 8); m.gape = 1.1; sfx.groan(panOf(this), volOf(this)); }
-      if (game.mode === 'play' && game.grace <= 0 && d < TOUCH && (close || way)) touched(this);
+      if (game.mode === 'play' && game.grace <= 0 && d < TOUCH && (close || way || this.free)) touched(this);
     }
 
     const lying = this.state === 'down';
@@ -344,23 +351,31 @@ class Zombie {
 const pool = Array.from({ length: MOST }, (_, i) => new Zombie(i));
 const zombies = []; // the ones in play
 
-// Somewhere it can walk from, well away from you and the others. null until enough floor has been seen
+// Somewhere it can walk from, well away from you and the others. Always finds one: the game must never wait for the phone
 function spawnSpot(self) {
   const { far, range } = game.cfg;
   const others = zombies.filter((z) => z !== self && z.state !== 'gone');
-  return pickSpot(cam, range, others, far, 0.35, NEAREST) ?? pickSpot(cam, range, others, far, 0.2, NEAREST);
+  const known = pickSpot(cam, range, others, far, 0.35, NEAREST) ?? pickSpot(cam, range, others, far, 0.2, 1.4);
+  if (known) return known;
+  // Little floor measured so far: take a line from you that nothing is known to block, on screen first
+  const f = facing();
+  for (const strict of [true, false]) {
+    for (const r of [2.4, 2, 1.6]) {
+      for (const a of [0, 0.35, -0.35, 0.8, -0.8, 1.6, -1.6, 2.4, -2.4, 3.1]) {
+        const x = cam.x + (f.x * Math.cos(a) - f.z * Math.sin(a)) * r;
+        const z = cam.z + (f.z * Math.cos(a) + f.x * Math.sin(a)) * r;
+        if (!openLine(cam.x, cam.z, x, z) || others.some((o) => Math.hypot(o.x - x, o.z - z) < 0.6)) continue;
+        if (game.xr && [0.4, 1].some((h) => { const b = isBehind(toView(x, floor.y + h, z), lastView.projection); return b || (strict && b === null); })) continue;
+        return { x, z };
+      }
+    }
+  }
+  return { x: cam.x + f.x * 1.6, z: cam.z + f.z * 1.6 };
 }
 function addZombie() {
   if (zombies.length >= MOST) return;
   const z = pool[zombies.length];
-  const spot = spawnSpot(z);
-  if (!spot) { // not enough floor seen yet: keep trying
-    game.waiting = true;
-    if (msgT <= 0) say('Look slowly around you. Something is coming…', 2);
-    return;
-  }
-  game.waiting = false;
-  z.rise(spot);
+  z.rise(spawnSpot(z));
   zombies.push(z);
   say(zombies.length === 1 ? 'A zombie! Keep away. Tap a zombie to send your dog.' : `Another one. ${zombies.length} zombies now.`, zombies.length === 1 ? 6 : 2.5);
 }
@@ -423,7 +438,7 @@ function updateDog(dt) {
     }
   } else {
     // Off the map or cut off from you: come back to your side
-    const ok = canWalk(dog.x, dog.z) && walkFromPlayer(dog.x, dog.z) < Infinity;
+    const ok = !isSolid(dog.x, dog.z) && ((canWalk(dog.x, dog.z) && walkFromPlayer(dog.x, dog.z) < Infinity) || openLine(dog.x, dog.z, cam.x, cam.z));
     dog.lostT = ok ? 0 : dog.lostT + dt;
     let target = null;
     let speed = game.cfg.dog;
@@ -436,7 +451,7 @@ function updateDog(dt) {
 
     if (target) {
       const gap = Math.hypot(target.x - dog.x, target.z - dog.z);
-      if (gap < 1 && clearLine(dog.x, dog.z, target.x, target.z)) {
+      if (gap < 1 && openLine(dog.x, dog.z, target.x, target.z)) {
         target.knock();
         const px = Math.cos(target.lie);
         const pz = -Math.sin(target.lie);
@@ -461,11 +476,14 @@ function updateDog(dt) {
       let aim = null;
       if (target) {
         if (dog.thinkT <= 0) { dog.thinkT = 0.3; dog.path = pathTo(dog.x, dog.z, target.x, target.z); }
-        aim = followPath(dog) ?? (ok ? null : nearestSpot(dog.x, dog.z, 0.6));
+        aim = followPath(dog);
+        dog.free = !aim && openLine(dog.x, dog.z, target.x, target.z);
+        if (dog.free) aim = target;
+        aim ??= (ok ? null : nearestSpot(dog.x, dog.z, 0.6));
       }
       walk(dog, aim, speed, dt, 10);
       if (!aim && dog.vel < 0.15) pose = dog.state === 'guard' ? 'sit' : 'stand';
-      if (dog.lostT > 3) dog.shown = false;
+      if (dog.lostT > 1.2) dog.shown = false;
       if (!dog.shown && m.gone.value > 0.98) {
         const f = facing();
         const s = nearestSpot(cam.x + f.x * 1.2, cam.z + f.z * 1.2, 1.5) ?? { x: cam.x + f.x * 1.2, z: cam.z + f.z * 1.2 };
@@ -538,7 +556,7 @@ function clearAll() {
 }
 
 function begin() {
-  Object.assign(game, { time: 0, lives: LIVES, next: NEW_EVERY, grace: 0, waiting: false });
+  Object.assign(game, { time: 0, lives: LIVES, next: NEW_EVERY, grace: 0 });
   showLives();
   setMode('play');
   addZombie();
@@ -548,7 +566,8 @@ function begin() {
 function meetDog() {
   clearAll();
   const f = facing();
-  const s = [1.6, 1.3, 1, 2].map((d) => ({ x: cam.x + f.x * d, z: cam.z + f.z * d })).find((p) => !isSolid(p.x, p.z))
+  const s = [1.6, 1.3, 1, 2].map((d) => ({ x: cam.x + f.x * d, z: cam.z + f.z * d })).find((p) => openLine(cam.x, cam.z, p.x, p.z)
+    && !(game.xr && [0.15, 0.5].some((h) => isBehind(toView(p.x, floor.y + h, p.z), lastView.projection))))
     ?? nearestSpot(cam.x + f.x, cam.z + f.z, 2) ?? { x: cam.x + f.x * 1.2, z: cam.z + f.z * 1.2 };
   if (game.xr) seeFloorLine(cam.x, cam.z, s.x, s.z);
   redrawMap();
@@ -725,8 +744,8 @@ function updatePlacement(dt, frame) {
   floor.wait += dt;
   const y = findFloor(frame);
   floor.steady = y === null ? 0 : floor.steady + dt;
-  if (floor.steady > 0.5) { floor.known = true; placeEverything(y); }
-  else if (floor.wait > 3.5) placeEverything(guessFloor(frame));
+  if (floor.steady > 0.3) { floor.known = true; placeEverything(y); }
+  else if (floor.wait > 2) placeEverything(guessFloor(frame));
 }
 
 // Keeps the floor height right: inside it is one level, outside it follows the ground you walk on
@@ -746,6 +765,10 @@ function refineFloor(dt, frame) {
 }
 
 function updateMap(dt) {
+  if (game.unsure) {
+    if ((mapT.build -= dt) <= 0) { mapT.build = 0.3; recentre(cam.x, cam.z); redrawMap(); }
+    return;
+  }
   if (!game.out && Math.abs(floor.y - nav.floorY) > 0.1) { // a corrected floor makes earlier readings wrong
     resetMap(floor.y, cam.x, cam.z);
     for (const e of [dog, ...zombies]) seeFloorLine(cam.x, cam.z, e.x, e.z);
@@ -873,12 +896,11 @@ function step(dt, frame) {
   } else {
     if (game.xr) {
       const pose = frame?.getViewerPose(renderer.xr.getReferenceSpace());
-      // Without real tracking everything waits, so nothing can touch you unfairly
-      if (!pose || pose.emulatedPosition) {
-        if ((lostT += dt) > 1) { $('msg').textContent = 'The phone has lost its bearings. Point it at something with detail.'; msgT = Math.max(msgT, 0.5); }
-        return;
-      }
-      lostT = 0;
+      if (!pose) return; // the camera has not started yet
+      // Phones are often briefly unsure of their position. Play on, just do not measure the room meanwhile
+      game.unsure = !!pose.emulatedPosition;
+      lostT = game.unsure ? lostT + dt : 0;
+      if (lostT > 4 && msgT <= 0) { say('Point the phone at something with more detail.', 2); lostT = 0; }
       const view = pose.views?.[0];
       lastView.projection.fromArray(view?.projectionMatrix ?? camera.projectionMatrix.elements);
       lastView.pose.fromArray(view?.transform?.matrix ?? camera.matrixWorld.elements);
@@ -888,23 +910,18 @@ function step(dt, frame) {
     camera.updateMatrixWorld();
     readPlayer(dt);
     if (mode === 'place') { updatePlacement(dt, frame); if (game.mode === 'place') return; }
-    else if (game.xr) { refineFloor(dt, frame); updateMap(dt); }
+    else if (game.xr) { if (!game.unsure) refineFloor(dt, frame); updateMap(dt); }
     else if ((mapT.build -= dt) <= 0) { mapT.build = 0.3; redrawMap(); }
 
     if (game.mode === 'meet') {
       game.meetT += dt;
       pointAt(dog, 0.5);
       if (offAxis(dog, 0.5) < 0.42 && dog.model.gone.value < 0.3) game.seenT += dt;
-      if ((game.seenT > 1 && game.meetT > 2) || game.meetT > 9) {
-        // The clock only starts once there is room for the first zombie
-        if (spawnSpot(null)) begin();
-        else say('Good dog! Now turn slowly and show the phone the floor around you.', 1e9);
-      }
+      if (game.seenT > 0.8 || game.meetT > 3) begin();
     } else if (game.mode === 'play') {
       game.time += dt;
       game.grace -= dt;
       if ((game.next -= dt) <= 0) { game.next += NEW_EVERY; addZombie(); }
-      else if (game.waiting) addZombie();
     }
     if (game.mode !== 'end') {
       updateDog(dt);
@@ -926,7 +943,11 @@ let last = 0;
 renderer.setAnimationLoop((now, frame) => {
   const dt = Math.min(0.05, (now - last) / 1000 || 0);
   last = now;
-  step(dt, frame);
+  // One bad frame must never stop the game: an error here would otherwise end the loop for good
+  try { step(dt, frame); } catch (err) {
+    console.error(err);
+    if (!game.fault) { game.fault = true; say(`Something went wrong: ${err.message}`, 6); }
+  }
   renderer.render(scene, camera);
 });
 

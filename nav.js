@@ -201,6 +201,13 @@ export function clearLine(ax, az, bx, bz) {
   return true;
 }
 
+// No known obstacle between two places, even if the floor there has not been seen
+export function openLine(ax, az, bx, bz) {
+  const n = Math.ceil(Math.hypot(bx - ax, bz - az) / (C / 2)) || 1;
+  for (let i = 1; i <= n; i++) if (isSolid(ax + ((bx - ax) * i) / n, az + ((bz - az) * i) / n)) return false;
+  return true;
+}
+
 // ---- Shortest paths ----
 const heapC = [];
 const heapD = [];
