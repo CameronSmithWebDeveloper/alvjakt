@@ -64,7 +64,7 @@
   #reach.miss { transform: scale(.7); }
   #arrow { left: 50%; top: 50%; width: 0; height: 0; }
   #arrow svg { position: absolute; left: 108px; top: -20px; width: 28px; height: 40px; fill: none; stroke: var(--glow); stroke-width: 5; filter: drop-shadow(0 0 2px #04100c); }
-  #walk { left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: 180px; }
+  #walk, #bring { left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: 200px; }
   @media (hover: hover) and (pointer: fine) { #walk { display: none; } }
   @media (max-height: 520px) { .panel { padding-top: 24px; } h1 { font-size: 40px; } }
 </style>
@@ -84,6 +84,7 @@
     <div class="row"><button class="main" id="ar" disabled>Checking for AR…</button></div>
     <div class="row"><button id="practice">Practice without AR</button></div>
     <p class="note" id="arnote">Clear the floor before you play, and watch where you step.</p>
+    <p class="note">Version 2</p>
   </section>
 
   <section id="hud" hidden>
@@ -100,6 +101,7 @@
     <div id="reach"></div>
     <div id="arrow" hidden><svg viewBox="0 0 28 40"><path d="M6 4L22 20L6 36"/></svg></div>
     <button id="walk">Hold to walk</button>
+    <button id="bring" hidden>Bring the elf here</button>
   </section>
 
   <section id="end" class="panel" hidden>
@@ -111,6 +113,6 @@
     </div>
   </section>
 </div>
-<script type="module" src="game.js"></script>
+<script type="module" src="game.js?v=2"></script>
 </body>
 </html>

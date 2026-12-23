@@ -130,13 +130,19 @@ reticle.visible = false;
 scene.add(reticle);
 
 // ---------- Mist and footprints ----------
+// Adds light but no opacity, so it never darkens the camera picture behind it
+const GLOW_BLEND = {
+  blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+};
+
 const MIST = 260;
 const mist = { i: 0, vel: new Float32Array(MIST * 3), life: new Float32Array(MIST) };
 const mistGeo = new THREE.BufferGeometry();
 mistGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MIST * 3).fill(-99), 3));
 mistGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MIST * 3), 3));
 const mistPoints = new THREE.Points(mistGeo, new THREE.PointsMaterial({
-  size: 0.13, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+  size: 0.13, vertexColors: true, transparent: true, depthWrite: false, ...GLOW_BLEND, fog: false,
   map: canvasTexture(64, (g) => {
     const f = g.createRadialGradient(32, 32, 0, 32, 32, 32);
     f.addColorStop(0, 'rgba(255,255,255,1)');
@@ -187,7 +193,7 @@ const printTex = canvasTexture(64, (g) => {
 const printGeo = new THREE.PlaneGeometry(0.17, 0.2).rotateX(-Math.PI / 2);
 const prints = Array.from({ length: 28 }, () => {
   const m = new THREE.Mesh(printGeo, new THREE.MeshBasicMaterial({
-    map: printTex, color: GLOW, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    map: printTex, color: GLOW, transparent: true, opacity: 0, depthWrite: false, ...GLOW_BLEND,
   }));
   m.visible = false;
   arena.add(m);
@@ -217,7 +223,7 @@ class Runner {
   appear(x, z, cfg) {
     Object.assign(this, {
       x, z, cfg, active: true, state: 'taunt', stateT: 0, stamina: cfg.stamina, vel: 0, dash: 0,
-      blinkCd: 2.5, thinkT: 0, stepAt: 0, side: 1, dir: Math.random() * 7, dissolveTo: 0, blinking: null,
+      blinkCd: 2.5, thinkT: 0, stepAt: 0, side: 1, dir: Math.random() * 7, dissolveTo: 0, blinking: null, hold: 0.35,
     });
     this.elf.dissolve.value = 1;
     burst(x, z, 50);
@@ -273,7 +279,7 @@ class Runner {
         }
       } else if (this.state === 'taunt') {
         this.stamina = Math.min(this.cfg.stamina, this.stamina + dt * 0.12);
-        if (dist < radius * 0.6 + 0.65 && this.stateT > 0.35) this.go('run');
+        if (dist < radius * 0.6 + 0.65 && this.stateT > this.hold) this.go('run');
       } else if (this.state === 'run') {
         const { blink } = this.cfg;
         if (blink && dist < 1.3 && this.blinkCd <= 0) {
@@ -399,6 +405,7 @@ function setMode(mode) {
   $('end').hidden = mode !== 'end';
   $('hud').hidden = mode === 'menu' || mode === 'end';
   $('walk').hidden = game.xr;
+  $('bring').hidden = !game.xr || mode !== 'hunt';
   const playing = mode === 'hunt' || mode === 'pause';
   $('time').style.visibility = $('runes').style.visibility = $('reach').style.visibility = playing ? '' : 'hidden';
   $('arrow').hidden = true;
@@ -417,22 +424,41 @@ function startHunt() {
   clearElves();
   circle.scale.setScalar(radius);
   circle.visible = shadowFloor.visible = true;
-  Object.assign(game, { round: 0, time: HUNT_TIME, cd: 0, second: Math.ceil(HUNT_TIME) });
+  Object.assign(game, { round: 0, waiting: false, time: HUNT_TIME, cd: 0, second: Math.ceil(HUNT_TIME) });
   lightRunes(0);
   startRound();
+}
+
+// The elf stands still and the clock stops until it has been seen
+function waitForSight() {
+  game.waiting = true;
+  say('Raise your phone slowly. The elf is right in front of you.', 1e9);
+}
+function checkSight() {
+  real.stateT = 0;
+  const v = inView(real, 0.8);
+  if (Math.acos(clamp(-v.z / v.length(), -1, 1)) > 0.42 || real.elf.dissolve.value > 0.3) return;
+  game.waiting = false;
+  say(ROUNDS[game.round].intro, 4.5);
 }
 
 function startRound() {
   const cfg = ROUNDS[game.round];
   setMode('hunt');
   const group = [real, ...decoys.slice(0, cfg.decoys)].sort(() => Math.random() - 0.5);
-  for (const r of group) { const p = farPoint(player, 1.2); r.appear(p.x, p.z, cfg); }
-  say(cfg.intro, 4.5);
+  for (const r of group) {
+    const front = game.xr && game.round === 0;
+    const p = front ? { x: 0, z: 0 } : farPoint(player, 1.2);
+    r.appear(p.x, p.z, cfg);
+    if (front) r.hold = 1.5;
+  }
+  if (game.xr && game.round === 0) waitForSight();
+  else say(cfg.intro, 4.5);
   sfx.laugh(panOf(real));
 }
 
 function grab() {
-  if (game.mode !== 'hunt' || game.cd > 0) return;
+  if (game.mode !== 'hunt' || game.waiting || game.cd > 0) return;
   const t = target();
   if (!t) {
     game.cd = 0.45;
@@ -530,30 +556,35 @@ function startPractice() {
 
 // ---------- WebXR ----------
 let hitSource = null;
+let floorSpace = null;
 async function startAR() {
   sfx.unlock();
   $('ar').disabled = true;
   let session;
   try {
     session = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['hit-test'],
-      optionalFeatures: ['dom-overlay'],
+      optionalFeatures: ['hit-test', 'local-floor', 'dom-overlay'],
       domOverlay: { root: $('ui') },
     });
     session.addEventListener('end', () => {
-      hitSource = null;
+      hitSource = floorSpace = null;
       setTimeout(goMenu); // after three.js has restored its own camera and size
     });
-    session.addEventListener('select', () => (game.mode === 'place' ? place() : grab()));
+    session.addEventListener('select', () => { if (game.mode === 'hunt') grab(); });
     game.xr = true;
     clearElves();
     showWorld(false);
     circle.visible = shadowFloor.visible = false;
     await renderer.xr.setSession(session);
-    const viewer = await session.requestReferenceSpace('viewer');
-    hitSource = await session.requestHitTestSource({ space: viewer });
+    Object.assign(floor, { wait: 0, steady: 0, known: false });
     setMode('place');
-    say('Point at the middle of your clear floor and move the phone slowly.', 1e9);
+    say('Point at the floor and move the phone slowly. The elf is coming…', 1e9);
+    // Both are helpers: without them the floor height is estimated instead.
+    try {
+      const viewer = await session.requestReferenceSpace('viewer');
+      hitSource = await session.requestHitTestSource({ space: viewer });
+    } catch (err) { console.warn('No hit test', err); }
+    try { floorSpace = await session.requestReferenceSpace('local-floor'); } catch (err) { console.warn('No local-floor', err); }
   } catch (err) {
     console.error(err);
     if (session) await session.end().catch(() => {});
@@ -564,32 +595,91 @@ async function startAR() {
   }
 }
 
+const FLOOR_WAIT = 3.5;     // seconds before settling for an estimated floor
+const PHONE_HEIGHT = 1.35;  // metres, the last-resort guess
+const floor = { wait: 0, steady: 0, known: false, y: 0 };
 const hitMat = new THREE.Matrix4();
 const up = new THREE.Vector3();
-function updateHit(frame) {
-  const hit = hitSource && frame.getHitTestResults(hitSource)[0];
-  const pose = hit?.getPose(renderer.xr.getReferenceSpace());
-  let ok = false;
-  if (pose) {
+const hitPos = new THREE.Vector3();
+
+// Lowest level surface under the middle of the screen, or null
+function findFloor(frame) {
+  if (!hitSource) return null;
+  let best = null;
+  for (const hit of frame.getHitTestResults(hitSource)) {
+    const pose = hit.getPose(renderer.xr.getReferenceSpace());
+    if (!pose) continue;
     hitMat.fromArray(pose.transform.matrix);
     up.setFromMatrixColumn(hitMat, 1);
-    reticle.position.setFromMatrixPosition(hitMat);
-    // Level surfaces well below the phone only: no walls, no tabletops
-    ok = up.y > 0.9 && camPos.y - reticle.position.y > 0.7;
+    tmp.setFromMatrixPosition(hitMat);
+    const drop = camPos.y - tmp.y;
+    if (up.y > 0.8 && drop > 0.4 && drop < 2.5 && (!best || tmp.y < best.y)) best = hitPos.copy(tmp);
   }
-  if (ok !== reticle.visible) {
-    say(ok ? 'Tap to draw the circle here.' : 'Point at the middle of your clear floor and move the phone slowly.', 1e9);
-  }
-  reticle.visible = ok;
+  return best;
 }
 
-function place() {
-  if (!reticle.visible) return;
-  arena.position.copy(reticle.position);
-  reticle.visible = false;
+// Floor height when no surface was found: the phone's own estimate, else a typical holding height
+function guessFloor(frame) {
+  const pose = floorSpace && frame?.getPose(floorSpace, renderer.xr.getReferenceSpace());
+  const y = pose?.transform.position.y;
+  return y !== undefined && camPos.y - y > 0.7 && camPos.y - y < 2.2 ? y : camPos.y - PHONE_HEIGHT;
+}
+
+// Puts the circle's centre on the floor in front of the player
+function placeArena(y, spot) {
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camQuat);
+  if (Math.hypot(f.x, f.z) < 0.25) f.set(0, 1, 0).applyQuaternion(camQuat); // phone aimed straight down
+  f.y = 0;
+  f.normalize();
+  const far = spot ? clamp(Math.hypot(spot.x - camPos.x, spot.z - camPos.z), 1.4, 2.2) : 1.7;
+  arena.position.set(camPos.x + f.x * far, y, camPos.z + f.z * far);
   arena.updateMatrixWorld(true);
+  floor.y = y;
+  reticle.visible = false;
   readPlayer();
-  startHunt();
+}
+
+function updatePlacement(dt, frame) {
+  if (!frame.getViewerPose(renderer.xr.getReferenceSpace())) return; // tracking not started
+  floor.wait += dt;
+  const hit = findFloor(frame);
+  reticle.visible = !!hit;
+  if (hit) reticle.position.copy(hit);
+  floor.steady = hit ? floor.steady + dt : 0;
+  if (floor.steady > 0.5) {
+    floor.known = true;
+    placeArena(hit.y, hit);
+    startHunt();
+  } else if (floor.wait > FLOOR_WAIT) {
+    placeArena(guessFloor(frame));
+    startHunt();
+  }
+}
+
+// Keep looking during the hunt, so a guessed floor gets corrected
+function refineFloor(dt, frame) {
+  const hit = findFloor(frame);
+  if (hit) {
+    const diff = hit.y - floor.y;
+    if (!floor.known) {
+      if (camPos.y - hit.y > 0.8) { floor.y = hit.y; floor.known = true; }
+    } else if (diff < 0.06) floor.y += diff * Math.min(1, dt * 3); // follow drift and lower finds, ignore furniture
+  }
+  arena.position.y += (floor.y - arena.position.y) * (1 - Math.exp(-dt * 6));
+}
+
+function bringHere() {
+  if (game.mode !== 'hunt') return;
+  placeArena(floor.y);
+  all.filter((r) => r.active).forEach((r, i) => { // the real one is first in the list
+    const p = i ? farPoint(player, 1.2) : { x: 0, z: 0 };
+    const { stamina } = r;
+    r.appear(p.x, p.z, r.cfg);
+    r.stamina = stamina;
+    r.hold = 1;
+  });
+  for (const m of prints) m.visible = false;
+  waitForSight();
 }
 
 // UI taps must not double as a grab
@@ -668,6 +758,7 @@ for (const b of $('sizes').children) {
 }
 const leave = () => { const s = renderer.xr.getSession(); if (s) s.end(); else goMenu(); };
 $('ar').addEventListener('click', startAR);
+$('bring').addEventListener('click', bringHere);
 $('practice').addEventListener('click', startPractice);
 $('quit').addEventListener('click', leave);
 $('home').addEventListener('click', leave);
@@ -717,9 +808,11 @@ function step(dt, frame) {
     camera.lookAt(0, portrait ? 0.42 : 0.5, 0);
   } else if (!game.xr && mode !== 'end') updatePractice(dt);
   readPlayer();
-  if (mode === 'place' && frame) updateHit(frame);
+  if (mode === 'place' && frame) updatePlacement(dt, frame);
+  else if (game.xr && frame) refineFloor(dt, frame);
 
-  if (mode === 'hunt') {
+  if (mode === 'hunt' && game.waiting) checkSight();
+  else if (mode === 'hunt') {
     game.time -= dt;
     game.cd -= dt;
     if (game.time <= 0) finish(false);
@@ -745,5 +838,5 @@ renderer.setAnimationLoop((now, frame) => {
 
 goMenu();
 if (new URLSearchParams(location.search).has('debug')) {
-  window.alv = { game, real, decoys, all, camera, look, player, keys, step, grab, target, distTo, aimError, renderer, scene, THREE };
+  window.alv = { floor, arena, setMode, showWorld, fakeAR: (f) => { hitSource = {}; floorSpace = f; game.xr = true; }, game, real, decoys, all, camera, look, player, keys, step, grab, target, distTo, aimError, renderer, scene, THREE };
 }
