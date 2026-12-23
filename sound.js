@@ -37,6 +37,33 @@ export const step = (pan, vol) => {
   note(150, { len: 0.07, vol: 0.32 * vol, to: 60, pan });
   note(2300 + Math.random() * 900, { len: 0.16, vol: 0.055 * vol, pan });
 };
+// A foot in snow. Behind you it sounds duller, so you can tell where the elf is without looking.
+let snowNoise;
+export function crunch(pan, vol, behind) {
+  if (!ctx) return;
+  if (!snowNoise) {
+    snowNoise = ctx.createBuffer(1, ctx.sampleRate * 0.25, ctx.sampleRate);
+    const d = snowNoise.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (Math.random() < 0.35 ? 1 : 0.25);
+  }
+  const t = ctx.currentTime;
+  const src = ctx.createBufferSource();
+  const f = ctx.createBiquadFilter();
+  const g = ctx.createGain();
+  const p = ctx.createStereoPanner();
+  src.buffer = snowNoise;
+  src.playbackRate.value = 0.8 + Math.random() * 0.3;
+  f.type = 'bandpass';
+  f.frequency.value = behind ? 900 : 2200;
+  f.Q.value = 0.8;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.5 * vol + 0.0002, t + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+  p.pan.value = Math.max(-1, Math.min(1, pan));
+  src.connect(f).connect(g).connect(p).connect(out);
+  src.start(t);
+}
+export const chime = (pan = 0) => [587.3, 880].forEach((f, i) => note(f, { at: i * 0.12, len: 0.8, vol: 0.1, type: 'triangle', pan }));
 export const laugh = (pan = 0) =>
   [0, 1, 2, 3].forEach((i) => note(760 - i * 70, { at: i * 0.1, len: 0.1, vol: 0.13, type: 'triangle', to: 560 - i * 60, pan }));
 export const vanish = (pan = 0) =>

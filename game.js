@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import { Elf, GLOW, drawRune } from './elf.js?v=4';
-import { depth, depthAt, isBehind, occlude, resetDepth, setOcclusion, updateDepth } from './occlusion.js?v=4';
+import { Elf, GLOW, drawRune } from './elf.js?v=5';
+import { depth, depthAt, isBehind, occlude, resetDepth, setOcclusion, updateDepth } from './occlusion.js?v=5';
 import {
   addObstacle, canWalk, clearLine, inSight, isSolid, nav, nearestSpot, pickSpot, planEscape,
   rebuildMap, resetMap, scanRoom, seeFloor, seeFloorLine, walkFromPlayer,
-} from './nav.js?v=4';
-import * as sfx from './sound.js';
+} from './nav.js?v=5';
+import * as sfx from './sound.js?v=5';
 
 // ---------- Tuning ----------
 const HUNT_TIME = 120;      // seconds for all three catches
@@ -259,7 +259,7 @@ class Runner {
     Object.assign(this, {
       x, z, cfg, active: true, state: 'taunt', stateT: 0, stamina: cfg.stamina, vel: 0, dash: 0,
       blinkCd: 2.5, thinkT: 0, stepAt: 0, side: 1, dir: Math.random() * 7, dissolveTo: 0, blinking: null, hold: 0.35,
-      path: null, lostT: 0, hideT: 0, show: false,
+      path: null, lostT: 0, rescueCd: 0, hideT: 0, show: false,
     });
     this.elf.dissolve.value = 1;
     burst(x, z, 50);
@@ -317,7 +317,8 @@ class Runner {
       this.path = null;
       return false;
     }
-    if (this.lostT > 0.6) { this.lostT = 0; this.blinkTo(freeSpot()); }
+    this.stepOff = false;
+    if (this.lostT > 3 && this.rescueCd <= 0) { this.lostT = 0; this.rescueCd = 8; this.blinkTo(freeSpot()); }
     return false;
   }
 
@@ -346,6 +347,7 @@ class Runner {
       this.stateT += dt;
       this.dash = Math.max(0, this.dash - dt);
       this.blinkCd -= dt;
+      this.rescueCd -= dt;
       if (this.blinking) {
         if (d.value >= 0.99) {
           Object.assign(this, { x: this.blinking.x, z: this.blinking.z, blinking: null, state: 'taunt', stateT: 0 });
@@ -462,6 +464,10 @@ function aimError(r) {
   }
   return best;
 }
+const blockedShare = (r) => {
+  const pts = [0.25, 0.5, 0.75, 1.0, 1.2].map((h) => isBehind(inView(r, h), camera.projectionMatrix)).filter((b) => b !== null);
+  return pts.length ? pts.filter(Boolean).length / pts.length : 0;
+};
 // Level direction the player is facing
 function facing() {
   const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camQuat);
@@ -952,7 +958,7 @@ function step(dt, frame) {
     lastView.projection.fromArray(view?.projectionMatrix ?? camera.projectionMatrix.elements);
     lastView.pose.fromArray(view?.transform?.matrix ?? camera.matrixWorld.elements);
     updateDepth(frame, view, vp?.z || c.width, vp?.w || c.height);
-    setOcclusion(mode !== 'place' && !game.waiting, dt); // always show it until it has been seen once
+    setOcclusion(mode !== 'place' && !game.waiting, dt, Math.max(0, ...all.filter((r) => r.active).map(blockedShare))); // always show it until it has been seen once
   }
   if (mode === 'place' && frame) updatePlacement(dt, frame);
   else if (game.xr && frame) { refineFloor(dt, frame); updateMap(dt); }

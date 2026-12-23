@@ -14,6 +14,7 @@ const uniforms = {
   uOccMat: { value: new THREE.Matrix4() }, // screen position -> position in the depth grid
   uOccView: { value: new THREE.Vector2(1, 1) },
   uOccOn: { value: 0 },
+  uOccSlack: { value: 1 }, // how much closer a reading must be before it hides anything
 };
 
 export const depth = { ready: false, w: 1, h: 1, data: null };
@@ -24,13 +25,14 @@ uniform mat4 uOccMat;
 uniform vec2 uOccView;
 uniform float uOccOn;
 uniform float uOccBias;
+uniform float uOccSlack;
 // 1 = nothing in the way, 0 = behind something real. Averages 4x4 readings for a soft edge.
 float occVisible() {
   if (uOccOn <= 0.0) return 1.0;
   vec2 s = gl_FragCoord.xy / uOccView;
   vec2 uv = (uOccMat * vec4(s.x, 1.0 - s.y, 0.0, 1.0)).xy;
   float z = 1.0 / gl_FragCoord.w;
-  float near = z - uOccBias - 0.03 * z;
+  float near = z - (uOccBias + 0.03 * z) * uOccSlack;
   ivec2 size = textureSize(uOccDepth, 0);
   vec2 p = uv * vec2(size) - 0.5;
   vec2 base = floor(p);
@@ -69,13 +71,26 @@ export function occlude(material, bias) {
   return material;
 }
 
+// Hiding only switches on or off once the readings have agreed for a while, so bad ones cannot cause flicker
+const gate = { on: false, t: 0 };
+const GATE_TIME = 0.35;
+const history = []; // the last two raw grids
+export const hiding = () => uniforms.uOccOn.value; // 0..1, for tests
+export const setSlack = (v) => { uniforms.uOccSlack.value = v; };
+
 export function resetDepth() {
   depth.ready = false;
+  Object.assign(gate, { on: false, t: 0 });
+  history.length = 0;
   uniforms.uOccOn.value = 0;
 }
 
-// Fades hiding in or out so nothing pops
-export function setOcclusion(on, dt) {
+// blocked: share of the elf's body points (0..1) that seem to be behind something real
+export function setOcclusion(allowed, dt, blocked) {
+  const want = gate.on ? blocked > 0 : blocked >= 0.2;
+  gate.t = want === gate.on ? 0 : gate.t + dt;
+  if (gate.t > GATE_TIME) Object.assign(gate, { on: want, t: 0 });
+  const on = allowed && gate.on;
   const u = uniforms.uOccOn;
   u.value += THREE.MathUtils.clamp((on && depth.ready ? 1 : 0) - u.value, -dt * 3, dt * 3);
 }
@@ -92,13 +107,20 @@ export function updateDepth(frame, view, viewW, viewH) {
     depth.data = new Float32Array(w * h);
     uniforms.uOccDepth.value = new THREE.DataTexture(depth.data, w, h, THREE.RedFormat, THREE.FloatType);
     Object.assign(depth, { w, h });
+    history.length = 0;
   }
   let good = 0;
+  const now = new Float32Array(w * h);
+  const [a, b] = history;
   for (let i = 0; i < w * h; i++) {
     const v = raw[i];
-    depth.data[i] = v > 0 ? v * k : FAR;
+    const c = (now[i] = v > 0 ? v * k : FAR);
+    // Middle value of three frames: one-frame glitches never reach the screen
+    depth.data[i] = b ? Math.max(Math.min(a[i], b[i]), Math.min(Math.max(a[i], b[i]), c)) : c;
     if (v > 0) good++;
   }
+  history.push(now);
+  if (history.length > 2) history.shift();
   uniforms.uOccDepth.value.needsUpdate = true;
   uniforms.uOccMat.value.fromArray(info.normDepthBufferFromNormView.matrix);
   uniforms.uOccView.value.set(viewW, viewH);
@@ -126,5 +148,5 @@ export function isBehind(p, projection) {
   const c = THREE.MathUtils.clamp(Math.floor(v4.x * depth.w), 0, depth.w - 1);
   const r = THREE.MathUtils.clamp(Math.floor(v4.y * depth.h), 0, depth.h - 1);
   const z = -p.z;
-  return depth.data[r * depth.w + c] < z - 0.14 - 0.03 * z;
+  return depth.data[r * depth.w + c] < z - (0.14 + 0.03 * z) * uniforms.uOccSlack.value;
 }

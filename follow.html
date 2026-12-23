@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#1c3442">
+<title>Vinteralv</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --snow: #f3f8fa; --deep: #16303d; --ochre: #eab04c; }
+  * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: transparent; overscroll-behavior: none; }
+  html { background: #b9cdd6; }
+  body { font: 18px/1.45 system-ui, sans-serif; color: var(--snow); user-select: none; -webkit-user-select: none; touch-action: none; }
+  canvas { position: fixed; inset: 0; }
+  [hidden] { display: none !important; }
+  #ui { position: fixed; inset: 0; }
+  .panel {
+    position: absolute; inset: auto 0 0; padding: 80px 24px calc(28px + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgba(15, 36, 47, .9) 32%); display: grid; justify-items: center;
+  }
+  .panel > * { width: 100%; max-width: 420px; }
+  h1 { font: 400 clamp(46px, 15vw, 70px)/1.05 Georgia, "Noto Serif", serif; letter-spacing: -.02em; }
+  .panel p { margin-top: 10px; text-wrap: pretty; }
+  .note { font-size: 16px; }
+  button {
+    font: inherit; color: var(--snow); min-height: 58px; padding: 0 18px; cursor: pointer; margin-top: 14px;
+    background: rgba(15, 36, 47, .82); border: 1px solid rgba(243, 248, 250, .5); border-radius: 4px;
+  }
+  button.main { background: var(--ochre); border-color: var(--ochre); color: #20160a; font-weight: 650; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 3px solid var(--ochre); outline-offset: 2px; }
+  /* Solid dark plates: the view behind is bright snow */
+  #hud > * { position: absolute; }
+  .top { inset: calc(14px + env(safe-area-inset-top)) 16px auto; display: flex; justify-content: space-between; align-items: center; }
+  .top button { margin: 0; min-height: 48px; }
+  #dist { background: rgba(15, 36, 47, .82); padding: 8px 14px; border-radius: 4px; font-variant-numeric: tabular-nums; }
+  #msg {
+    left: 50%; top: calc(84px + env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px);
+    text-align: center; background: rgba(15, 36, 47, .86); padding: 10px 16px; border-radius: 4px;
+  }
+  #msg:empty { display: none; }
+  .bottom { inset: auto 16px calc(22px + env(safe-area-inset-bottom)); display: flex; gap: 10px; justify-content: center; }
+  .bottom button { margin: 0; flex: 1; max-width: 230px; }
+  .side { right: 12px; bottom: calc(110px + env(safe-area-inset-bottom)); display: grid; gap: 6px; justify-items: center; }
+  .side button { margin: 0; width: 56px; min-height: 52px; padding: 0; }
+  .side span { font-size: 14px; background: rgba(15, 36, 47, .82); padding: 2px 6px; border-radius: 4px; }
+  #hide { font-size: 16px; }
+  @media (hover: hover) and (pointer: fine) { #walk { display: none; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js" } }
+</script>
+</head>
+<body>
+<div id="ui">
+  <section id="menu" class="panel">
+    <h1>Vinteralv</h1>
+    <p>An old elf wants to walk with you. Set off through the snow and it follows in your footsteps.</p>
+    <button class="main" id="ar" disabled>Checking for AR…</button>
+    <button id="practice">Practice without AR</button>
+    <p class="note" id="arnote">Look up as you walk. Watch for ice, roots, roads and frozen water.</p>
+    <p class="note">Winter version 1</p>
+  </section>
+  <section id="hud" hidden>
+    <div class="top"><div id="dist">0 m together</div><button id="quit">Leave</button></div>
+    <div id="msg" role="status"></div>
+    <div class="side">
+      <button id="raise" aria-label="Raise the elf">&#9650;</button>
+      <span>Height</span>
+      <button id="lower" aria-label="Lower the elf">&#9660;</button>
+    </div>
+    <div class="bottom">
+      <button id="walk">Hold to walk</button>
+      <button id="call" class="main">Call the elf</button>
+      <button id="hide" aria-pressed="true">Trees hide it: on</button>
+    </div>
+  </section>
+</div>
+<script type="module" src="follow.js?v=1"></script>
+</body>
+</html>
