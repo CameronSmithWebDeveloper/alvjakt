@@ -1,0 +1,51 @@
+// All sound is synthesised, so there is nothing to download.
+let ctx;
+let out;
+
+export function unlock() {
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    ctx = new AC();
+    out = ctx.createGain();
+    out.gain.value = 0.6;
+    out.connect(ctx.destination);
+  }
+  ctx.resume();
+}
+
+function note(freq, { at = 0, len = 0.3, vol = 0.2, type = 'sine', to = freq, pan = 0 } = {}) {
+  if (!ctx) return;
+  const t = ctx.currentTime + at;
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  const p = ctx.createStereoPanner();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  o.frequency.exponentialRampToValueAtTime(to, t + len);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(vol, 0.0002), t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  p.pan.value = Math.max(-1, Math.min(1, pan));
+  o.connect(g).connect(p).connect(out);
+  o.start(t);
+  o.stop(t + len + 0.05);
+}
+
+// Each takes pan (-1..1) and vol (0..1) so you can hear where the elf is.
+export const step = (pan, vol) => {
+  note(150, { len: 0.07, vol: 0.32 * vol, to: 60, pan });
+  note(2300 + Math.random() * 900, { len: 0.16, vol: 0.055 * vol, pan });
+};
+export const laugh = (pan = 0) =>
+  [0, 1, 2, 3].forEach((i) => note(760 - i * 70, { at: i * 0.1, len: 0.1, vol: 0.13, type: 'triangle', to: 560 - i * 60, pan }));
+export const vanish = (pan = 0) =>
+  [1, 1.5, 2.02, 2.99].forEach((m, i) => note(420 * m, { at: i * 0.03, len: 0.7, vol: 0.07, to: 900 * m, pan }));
+export const miss = () => note(240, { len: 0.16, vol: 0.14, to: 120, type: 'triangle' });
+export const caught = () =>
+  [293.7, 349.2, 440, 587.3].forEach((f, i) => note(f, { at: i * 0.09, len: 1.1, vol: 0.15, type: 'triangle' }));
+export const win = () =>
+  [293.7, 440, 587.3, 523.3, 587.3, 698.5, 880].forEach((f, i) => note(f, { at: i * 0.17, len: 1.3, vol: 0.15, type: 'triangle' }));
+export const lose = () =>
+  [440, 415.3, 349.2, 293.7].forEach((f, i) => note(f, { at: i * 0.24, len: 0.9, vol: 0.14, type: 'triangle' }));
+export const tick = () => note(1100, { len: 0.05, vol: 0.09 });

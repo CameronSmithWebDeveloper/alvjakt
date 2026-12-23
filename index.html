@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0d1b21">
+<title>Alvjakt</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --mist: #e4ece6; --glow: #a8f0d0; --ochre: #eab04c; --night: #0d1b21; }
+  * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: transparent; overscroll-behavior: none; }
+  html { background: var(--night); }
+  body { font: 17px/1.45 system-ui, sans-serif; color: var(--mist); user-select: none; -webkit-user-select: none; touch-action: none; }
+  canvas { position: fixed; inset: 0; }
+  [hidden] { display: none !important; }
+
+  #ui { position: fixed; inset: 0; background: transparent; }
+  .panel {
+    position: absolute; inset: auto 0 0; padding: 72px 24px calc(28px + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgba(8, 18, 22, .86) 34%);
+    display: grid; justify-items: center;
+  }
+  .panel > * { width: 100%; max-width: 420px; }
+  h1, h2 { font-family: Georgia, "Noto Serif", serif; font-weight: 400; line-height: 1.05; text-wrap: balance; }
+  h1 { font-size: clamp(52px, 17vw, 76px); letter-spacing: -.02em; }
+  h2 { font-size: 36px; }
+  .panel p { margin-top: 10px; text-wrap: pretty; }
+  .row { display: flex; gap: 10px; margin-top: 18px; }
+  button {
+    font: inherit; color: inherit; min-height: 50px; padding: 0 18px; flex: 1; cursor: pointer;
+    background: rgba(13, 27, 33, .72); border: 1px solid rgba(228, 236, 230, .35); border-radius: 4px;
+  }
+  button:active { transform: translateY(1px); }
+  button:focus-visible { outline: 3px solid var(--glow); outline-offset: 2px; }
+  button.main { background: var(--ochre); border-color: var(--ochre); color: #20160a; font-weight: 650; }
+  button:disabled { opacity: .45; cursor: default; }
+  button[aria-pressed="true"] { border-color: var(--glow); box-shadow: inset 0 0 0 1px var(--glow); }
+  button small { display: block; font-size: 14px; opacity: .8; }
+  .note { font-size: 15px; opacity: .85; }
+
+  #hud > * { position: absolute; }
+  .top { inset: calc(14px + env(safe-area-inset-top)) 16px auto; display: flex; justify-content: space-between; align-items: center; }
+  #time {
+    font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 84px; text-align: center;
+    background: rgba(8, 18, 22, .62); border-radius: 4px; padding: 4px 12px;
+  }
+  #time.low { color: #20160a; background: var(--ochre); }
+  #runes { display: flex; gap: 8px; background: rgba(8, 18, 22, .62); border-radius: 4px; padding: 8px 14px; }
+  #runes svg { width: 18px; height: 28px; stroke: var(--mist); stroke-opacity: .35; stroke-width: .42; fill: none; overflow: visible; }
+  #runes svg.lit { stroke: var(--glow); stroke-opacity: 1; filter: drop-shadow(0 0 5px var(--glow)); }
+  #quit { flex: none; min-height: 44px; padding: 0 14px; }
+  #msg {
+    left: 50%; top: calc(84px + env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px);
+    text-align: center; background: rgba(8, 18, 22, .68); padding: 8px 16px; border-radius: 4px; transition: opacity .25s;
+  }
+  #msg:empty { opacity: 0; }
+  #reach {
+    left: 50%; top: 50%; width: 76px; height: 76px; margin: -38px; border-radius: 50%;
+    border: 2px solid rgba(228, 236, 230, .5); transition: transform .12s, border-color .12s;
+  }
+  #reach.near { border: 4px solid var(--mist); }
+  #reach.open { border: 7px solid var(--ochre); transform: scale(1.35); }
+  #reach.miss { transform: scale(.7); }
+  #arrow { left: 50%; top: 50%; width: 0; height: 0; }
+  #arrow svg { position: absolute; left: 108px; top: -20px; width: 28px; height: 40px; fill: none; stroke: var(--glow); stroke-width: 5; filter: drop-shadow(0 0 2px #04100c); }
+  #walk { left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: 180px; }
+  @media (hover: hover) and (pointer: fine) { #walk { display: none; } }
+  @media (max-height: 520px) { .panel { padding-top: 24px; } h1 { font-size: 40px; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js" } }
+</script>
+</head>
+<body>
+<div id="ui">
+  <section id="menu" class="panel">
+    <h1>Alvjakt</h1>
+    <p>An elf older than the forest has slipped into your world. Catch it three times before the light fades and it owes you its name.</p>
+    <div class="row" id="sizes" role="group" aria-label="Play area">
+      <button data-r="1.5" aria-pressed="true">Room<small>3 m across</small></button>
+      <button data-r="3" aria-pressed="false">Garden<small>6 m across</small></button>
+    </div>
+    <div class="row"><button class="main" id="ar" disabled>Checking for AR…</button></div>
+    <div class="row"><button id="practice">Practice without AR</button></div>
+    <p class="note" id="arnote">Clear the floor before you play, and watch where you step.</p>
+  </section>
+
+  <section id="hud" hidden>
+    <div class="top">
+      <div id="time">1:30</div>
+      <div id="runes" role="img" aria-label="Catches">
+        <svg viewBox="0 0 2 4"><path d="M0 0V4M0 0L2 1.2M0 1.4L2 2.6"/></svg>
+        <svg viewBox="0 0 2 4"><path d="M0 0V4M0 0L2 1.4"/></svg>
+        <svg viewBox="0 0 2 4"><path d="M0 0V4M0 1.4L2 0M0 2.8L2 1.4"/></svg>
+      </div>
+      <button id="quit">Leave</button>
+    </div>
+    <div id="msg" role="status"></div>
+    <div id="reach"></div>
+    <div id="arrow" hidden><svg viewBox="0 0 28 40"><path d="M6 4L22 20L6 36"/></svg></div>
+    <button id="walk">Hold to walk</button>
+  </section>
+
+  <section id="end" class="panel" hidden>
+    <h2 id="endTitle"></h2>
+    <p id="endText"></p>
+    <div class="row">
+      <button class="main" id="again">Hunt again</button>
+      <button id="home">Leave</button>
+    </div>
+  </section>
+</div>
+<script type="module" src="game.js"></script>
+</body>
+</html>
