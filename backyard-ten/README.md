@@ -2,7 +2,7 @@
 
 A walking game. Ten 10 m squares are laid out around where you stand, and a different character appears in each one as you walk into it.
 
-Characters are drawn in 3D over the phone's camera and roam inside their own zone; point the camera around to find them. The grid is painted on the ground, which is assumed to be flat, and lined up by GPS and compass.
+Characters are drawn in 3D over the phone's camera and roam inside their own zone; point the camera around to find them. The grid is painted on the ground, which is assumed to be roughly level. In Chrome on an ARCore Android phone you put the grid down once and the phone's AR tracking (WebXR) holds it there. Other browsers fall back to GPS, compass and tilt, where the lines can slide.
 
 - `index.html`: the game, map and location
 - `ar.js`: camera, motion sensors and the ten 3D characters
