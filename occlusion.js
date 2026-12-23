@@ -54,8 +54,8 @@ float occVisible() {
 `;
 
 // Call from onBeforeCompile. Solid materials dissolve at the edge, see-through ones fade.
-export function addOcclusion(shader, { bias = 0.1, solid = false } = {}) {
-  Object.assign(shader.uniforms, uniforms, { uOccBias: { value: bias } });
+export function addOcclusion(shader, { bias = 0.1, solid = false, on } = {}) {
+  Object.assign(shader.uniforms, uniforms, { uOccBias: { value: bias } }, on && { uOccOn: on });
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>\n${GLSL}`)
     .replace('#include <fog_fragment>', `#include <fog_fragment>
@@ -86,12 +86,18 @@ export function resetDepth() {
 }
 
 // blocked: share of the elf's body points (0..1) that seem to be behind something real
-export function setOcclusion(allowed, dt, blocked) {
+export const setOcclusion = (allowed, dt, blocked) => runGate(gate, uniforms.uOccOn, allowed, dt, blocked);
+// A separate switch for one creature, so one being hidden never affects the others
+export function makeGate() {
+  const g = { on: false, t: 0 };
+  const u = { value: 0 };
+  return { uniform: u, update: (allowed, dt, blocked) => runGate(g, u, allowed, dt, blocked), reset() { g.on = false; g.t = u.value = 0; } };
+}
+function runGate(gate, u, allowed, dt, blocked) {
   const want = gate.on ? blocked > 0 : blocked >= 0.2;
   gate.t = want === gate.on ? 0 : gate.t + dt;
   if (gate.t > GATE_TIME) Object.assign(gate, { on: want, t: 0 });
   const on = allowed && gate.on;
-  const u = uniforms.uOccOn;
   u.value += THREE.MathUtils.clamp((on && depth.ready ? 1 : 0) - u.value, -dt * 3, dt * 3);
 }
 

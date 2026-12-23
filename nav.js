@@ -22,21 +22,41 @@ const carveStamp = new Uint32Array(SIZE);
 const playerDist = new Float32Array(SIZE).fill(Infinity);
 let stamp = 0;
 
-export const nav = { floorY: 0 };
+export const nav = { floorY: 0, ox: 0, oz: 0, low: 0 }; // ox, oz: middle of the map; low: extra height ignored as uneven ground
 
-const col = (v) => Math.floor((v + HALF) / C);
 const cell = (x, z) => {
-  const i = col(x);
-  const j = col(z);
+  const i = Math.floor((x - nav.ox + HALF) / C);
+  const j = Math.floor((z - nav.oz + HALF) / C);
   return i < 3 || j < 3 || i >= N - 3 || j >= N - 3 ? -1 : j * N + i;
 };
-const cx = (c) => ((c % N) + 0.5) * C - HALF;
-const cz = (c) => (Math.floor(c / N) + 0.5) * C - HALF;
+const cx = (c) => ((c % N) + 0.5) * C - HALF + nav.ox;
+const cz = (c) => (Math.floor(c / N) + 0.5) * C - HALF + nav.oz;
 
-export function resetMap(floorY = 0) {
+export function resetMap(floorY = 0, ox = 0, oz = 0) {
+  Object.assign(nav, { ox, oz });
   for (const a of [solid, top, seen, blocked, near, walkable]) a.fill(0);
   playerDist.fill(Infinity);
   nav.floorY = floorY;
+}
+
+// Slide the map along so a long walk never leaves it
+export function recentre(px, pz) {
+  if (Math.hypot(px - nav.ox, pz - nav.oz) < 1.5) return;
+  const di = Math.round((px - nav.ox) / C);
+  const dj = Math.round((pz - nav.oz) / C);
+  for (const a of [solid, top, seen, blocked]) {
+    const old = a.slice();
+    a.fill(0);
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const u = i + di;
+        const v = j + dj;
+        if (u >= 0 && v >= 0 && u < N && v < N) a[j * N + i] = old[v * N + u];
+      }
+    }
+  }
+  nav.ox += di * C;
+  nav.oz += dj * C;
 }
 
 export function seeFloor(x, z, r) {
@@ -95,7 +115,7 @@ export function scanRoom(depthAt, projection, pose, weight = 1) {
         }
       }
       if (end < 0) continue;
-      if (h > 0.18 + 0.04 * d && h < 1.7) {
+      if (h > 0.18 + nav.low + 0.04 * d && h < 1.7) {
         if (hitStamp[end] === stamp) { top[end] = Math.max(top[end], h); continue; }
         hitStamp[end] = stamp;
         solid[end] = Math.min(12, solid[end] + weight);
@@ -210,7 +230,7 @@ function pop() {
   return c;
 }
 const STEPS = [[1, 1], [-1, 1], [N, 1], [-N, 1], [N + 1, 1.414], [N - 1, 1.414], [-N + 1, 1.414], [-N - 1, 1.414]];
-function spread(seeds, dist, from, avoid) {
+function spread(seeds, dist, from, avoid, goal = -1) {
   heapC.length = heapD.length = 0;
   const order = [];
   const done = new Uint8Array(SIZE);
@@ -220,6 +240,7 @@ function spread(seeds, dist, from, avoid) {
     if (done[c]) continue;
     done[c] = 1;
     order.push(c);
+    if (c === goal) break;
     for (const [o, len] of STEPS) {
       const n = c + o;
       if (!walkable[n] || done[n]) continue;
@@ -269,7 +290,8 @@ export function planEscape(x, z, player, range, others, goal, show) {
 }
 
 // A place to appear: reachable, not too near, away from the other elves
-export function pickSpot(player, range, others) {
+// roomy: metres of clear floor wanted all round it. least: never nearer to the player than this
+export function pickSpot(player, range, others, far = 2.5, roomy = 0, least = 0) {
   const cells = [];
   for (let c = 0; c < SIZE; c++) if (playerDist[c] < Infinity) cells.push(c);
   let best = null;
@@ -279,9 +301,45 @@ export function pickSpot(player, range, others) {
     const x = cx(c);
     const z = cz(c);
     const d = Math.hypot(x - player.x, z - player.z);
-    let s = Math.min(d, 2.5) + Math.random() * 0.6 - (d > range ? 5 : 0);
+    if (d < least) continue;
+    if (roomy) {
+      let open = 0;
+      for (let k = 0; k < 8; k++) if (canWalk(x + Math.sin(k * 0.785) * roomy, z + Math.cos(k * 0.785) * roomy)) open++;
+      if (open < 8) continue;
+    }
+    let s = Math.min(d, far) + Math.random() * 0.6 - (d > range ? 5 : 0);
     for (const o of others) s -= Math.max(0, 1 - Math.hypot(x - o.x, z - o.z)) * 3;
     if (s > bs) { bs = s; best = { x, z }; }
   }
   return best;
+}
+
+// Next point on the shortest way to the player, or null when there is none
+export function towardPlayer(x, z) {
+  let c = cell(x, z);
+  if (c < 0 || playerDist[c] === Infinity) return null;
+  let best = null;
+  for (let k = 0; k < 14; k++) {
+    let n = c;
+    for (const [o] of STEPS) if (playerDist[c + o] < playerDist[n]) n = c + o;
+    if (n === c) break;
+    c = n;
+    if (best && !clearLine(x, z, cx(c), cz(c))) break;
+    best = { x: cx(c), z: cz(c) };
+  }
+  return best;
+}
+
+// Shortest way between two places, as a list of points
+export function pathTo(x, z, tx, tz) {
+  const start = cell(x, z);
+  let goal = cell(tx, tz);
+  if (goal < 0 || !walkable[goal]) { const s = nearestSpot(tx, tz, 0.6); goal = s ? cell(s.x, s.z) : -1; }
+  if (start < 0 || goal < 0 || !walkable[start]) return null;
+  elfDist.fill(Infinity);
+  spread([[start, 0]], elfDist, elfFrom, null, goal);
+  if (elfDist[goal] === Infinity) return null;
+  const path = [];
+  for (let c = goal; c !== start; c = elfFrom[c]) path.push({ x: cx(c), z: cz(c) });
+  return path.reverse();
 }

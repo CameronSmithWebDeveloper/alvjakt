@@ -76,3 +76,52 @@ export const win = () =>
 export const lose = () =>
   [440, 415.3, 349.2, 293.7].forEach((f, i) => note(f, { at: i * 0.24, len: 0.9, vol: 0.14, type: 'triangle' }));
 export const tick = () => note(1100, { len: 0.05, vol: 0.09 });
+
+// ---- Zombies and the dog ----
+let hiss;
+function rasp(at, len, vol, freq, pan, flutter = 0, q = 1.2) {
+  if (!ctx) return;
+  if (!hiss) {
+    hiss = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const d = hiss.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const t = ctx.currentTime + at;
+  const src = ctx.createBufferSource();
+  const f = ctx.createBiquadFilter();
+  const g = ctx.createGain();
+  const p = ctx.createStereoPanner();
+  src.buffer = hiss;
+  src.loop = true;
+  Object.assign(f, { type: 'bandpass' });
+  f.frequency.value = freq;
+  f.Q.value = q;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(vol, 0.0002), t + Math.min(0.03, len / 3));
+  if (flutter) for (let k = 0.04; k < len - 0.05; k += 1 / flutter) g.gain.linearRampToValueAtTime(vol * (0.35 + Math.random() * 0.65), t + k);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  p.pan.value = Math.max(-1, Math.min(1, pan));
+  src.connect(f).connect(g).connect(p).connect(out);
+  src.start(t);
+  src.stop(t + len + 0.05);
+}
+export function groan(pan, vol) {
+  const f = 62 + Math.random() * 30;
+  note(f * 1.3, { len: 1.3, vol: 0.16 * vol, type: 'sawtooth', to: f * 0.8, pan });
+  note(f * 1.33, { len: 1.2, vol: 0.12 * vol, type: 'sawtooth', to: f * 0.83, pan });
+  rasp(0, 1.3, 0.3 * vol, 420, pan, 16);
+}
+export function bark(pan = 0, vol = 1) {
+  for (const at of [0, 0.24]) {
+    note(420, { at, len: 0.13, vol: 0.22 * vol, type: 'sawtooth', to: 170, pan });
+    rasp(at, 0.12, 0.5 * vol, 900, pan);
+  }
+}
+export function growl(pan, vol) {
+  note(88, { len: 0.8, vol: 0.13 * vol, type: 'sawtooth', to: 74, pan });
+  rasp(0, 0.8, 0.45 * vol, 260, pan, 26);
+}
+export function whine(pan, vol) { note(900, { len: 0.35, vol: 0.09 * vol, type: 'triangle', to: 520, pan }); }
+export function dig(pan, vol) { for (let i = 0; i < 5; i++) rasp(i * 0.28 + Math.random() * 0.1, 0.22, 0.4 * vol, 300 + Math.random() * 300, pan, 0, 0.6); }
+export function hurt() { note(120, { len: 0.5, vol: 0.45, type: 'square', to: 40 }); rasp(0, 0.3, 0.7, 700, 0); }
+export function thud(pan, vol) { note(95, { len: 0.22, vol: 0.4 * vol, to: 38, pan }); rasp(0, 0.12, 0.3 * vol, 240, pan); }

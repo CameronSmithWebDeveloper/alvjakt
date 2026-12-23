@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#23251f">
+<title>Varghund</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bone: #f1ead9; --peat: rgba(30, 28, 22, .86); --amber: #e8a53a; --blood: #c23a26; }
+  * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: transparent; overscroll-behavior: none; }
+  html { background: #858a7c; }
+  body { font: 18px/1.45 system-ui, sans-serif; color: var(--bone); user-select: none; -webkit-user-select: none; touch-action: none; }
+  canvas { position: fixed; inset: 0; }
+  [hidden] { display: none !important; }
+  #ui { position: fixed; inset: 0; }
+  .panel {
+    position: absolute; inset: auto 0 0; padding: 84px 24px calc(24px + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgba(30, 28, 22, .93) 26%); display: grid; justify-items: center;
+  }
+  .panel > * { width: 100%; max-width: 420px; }
+  h1, h2 { font: 400 clamp(46px, 15vw, 68px)/1.05 Georgia, "Noto Serif", serif; letter-spacing: -.02em; }
+  h2 { font-size: clamp(34px, 10vw, 46px); }
+  .panel p { margin-top: 8px; text-wrap: pretty; }
+  .note { font-size: 16px; }
+  button {
+    font: inherit; color: var(--bone); min-height: 56px; padding: 0 18px; cursor: pointer; margin-top: 12px;
+    background: var(--peat); border: 1px solid rgba(241, 234, 217, .5); border-radius: 4px;
+  }
+  button.main { background: var(--amber); border-color: var(--amber); color: #221606; font-weight: 650; }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+  #where { display: flex; gap: 10px; }
+  #where button { flex: 1; line-height: 1.25; padding: 8px; }
+  #where small { display: block; font-size: 14px; }
+  #where [aria-pressed="true"] { border: 2px solid var(--amber); }
+  #hud > * { position: absolute; }
+  .top { inset: calc(14px + env(safe-area-inset-top)) 16px auto; display: flex; gap: 8px; align-items: center; }
+  .top > div { background: var(--peat); border-radius: 4px; min-height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+  .top button { margin: 0 0 0 auto; min-height: 48px; }
+  #lives svg { width: 24px; height: 24px; fill: var(--blood); }
+  #lives .gone { fill: none; stroke: var(--bone); stroke-width: 1.5; opacity: .6; }
+  #msg {
+    left: 50%; top: calc(80px + env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px);
+    text-align: center; background: var(--peat); padding: 10px 16px; border-radius: 4px;
+  }
+  #msg:empty { display: none; }
+  #next { left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--peat); padding: 10px 16px; border-radius: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #walk { left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%); margin: 0; width: 200px; }
+  /* Warns of a zombie you cannot see */
+  #arrow { left: 50%; top: 50%; width: 0; height: 0; }
+  #arrow svg { position: absolute; left: min(36vw, 170px); top: -24px; width: 48px; height: 48px; fill: var(--blood); stroke: var(--bone); stroke-width: 1.5; }
+  #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(transparent 35%, rgba(194, 58, 38, .85)); }
+  @media (hover: hover) and (pointer: fine) { #walk { display: none; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js" } }
+</script>
+</head>
+<body>
+<div id="ui">
+  <div id="hurt"></div>
+  <section id="menu" class="panel">
+    <h1>Varghund</h1>
+    <p>Zombies are coming, and a new one joins every 30 seconds. Your dog can hold down one at a time. Three touches and you are done.</p>
+    <div id="where">
+      <button data-out="0" aria-pressed="true">Inside<small>one room</small></button>
+      <button data-out="1" aria-pressed="false">Outside<small>open space</small></button>
+    </div>
+    <button class="main" id="ar" disabled>Checking for AR…</button>
+    <button id="practice">Practice without AR</button>
+    <p class="note" id="arnote">Walk, don’t run. Clear the floor and stay away from stairs and roads.</p>
+    <p class="note">Zombie version 1</p>
+  </section>
+  <section id="hud" hidden>
+    <div class="top">
+      <div id="lives" role="img" aria-label="3 lives"></div>
+      <div id="time">0:00</div>
+      <button id="quit">Leave</button>
+    </div>
+    <div id="msg" role="status"></div>
+    <div id="arrow" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3l14 9-14 9 4-9z"/></svg></div>
+    <button id="walk">Hold to walk</button>
+    <div id="next"></div>
+  </section>
+  <section id="end" class="panel" hidden>
+    <h2>They got you</h2>
+    <p id="endText"></p>
+    <button class="main" id="again">Try again</button>
+    <button id="home">Back to the menu</button>
+  </section>
+</div>
+<script type="module" src="zombies.js?v=1"></script>
+</body>
+</html>
