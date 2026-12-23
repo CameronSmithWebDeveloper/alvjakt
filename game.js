@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { Elf, GLOW, drawRune } from './elf.js';
+import { Elf, GLOW, drawRune } from './elf.js?v=3';
+import { depth, isBehind, occlude, resetDepth, setOcclusion, updateDepth } from './occlusion.js?v=3';
 import * as sfx from './sound.js';
 
 // ---------- Tuning ----------
@@ -43,7 +44,7 @@ sun.shadow.bias = -0.002;
 sun.shadow.normalBias = 0.02;
 arena.add(sun, sun.target);
 
-const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), new THREE.ShadowMaterial({ opacity: 0.42 }));
+const shadowFloor = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), occlude(new THREE.ShadowMaterial({ opacity: 0.42 }), 0.22));
 shadowFloor.rotation.x = -Math.PI / 2;
 shadowFloor.receiveShadow = true;
 arena.add(shadowFloor);
@@ -82,6 +83,8 @@ const circle = new THREE.Mesh(
 circle.rotation.x = -Math.PI / 2;
 circle.position.y = 0.004;
 arena.add(circle);
+
+occlude(circle.material, 0.22); // floor markings get extra slack, as floor readings are rough
 
 // Practice world, used for the menu and when there is no AR
 const world = new THREE.Group();
@@ -153,6 +156,7 @@ const mistPoints = new THREE.Points(mistGeo, new THREE.PointsMaterial({
   }),
 }));
 mistPoints.frustumCulled = false;
+occlude(mistPoints.material, 0.1);
 arena.add(mistPoints);
 const glowColor = new THREE.Color(GLOW);
 
@@ -196,6 +200,7 @@ const prints = Array.from({ length: 28 }, () => {
     map: printTex, color: GLOW, transparent: true, opacity: 0, depthWrite: false, ...GLOW_BLEND,
   }));
   m.visible = false;
+  occlude(m.material, 0.22);
   arena.add(m);
   return m;
 });
@@ -386,9 +391,14 @@ function aimError(r) {
   }
   return best;
 }
+// Fully behind real objects, going by three points up its body
+function hidden(r) {
+  const seen = [0.25, 0.65, 1.05].map((h) => isBehind(inView(r, h), camera.projectionMatrix)).filter((b) => b !== null);
+  return seen.length > 0 && seen.every(Boolean);
+}
 const distTo = (r) => Math.hypot(r.x - player.x, r.z - player.z);
 function target() {
-  return all.filter((r) => r.active && !r.blinking && distTo(r) < REACH && aimError(r) < AIM)
+  return all.filter((r) => r.active && !r.blinking && distTo(r) < REACH && aimError(r) < AIM && !hidden(r))
     .sort((a, b) => aimError(a) - aimError(b))[0];
 }
 
@@ -424,7 +434,7 @@ function startHunt() {
   clearElves();
   circle.scale.setScalar(radius);
   circle.visible = shadowFloor.visible = true;
-  Object.assign(game, { round: 0, waiting: false, time: HUNT_TIME, cd: 0, second: Math.ceil(HUNT_TIME) });
+  Object.assign(game, { round: 0, waiting: false, lost: 0, told: false, time: HUNT_TIME, cd: 0, second: Math.ceil(HUNT_TIME) });
   lightRunes(0);
   startRound();
 }
@@ -529,6 +539,7 @@ function finish(won) {
 }
 
 function goMenu() {
+  resetDepth();
   game.xr = false;
   reticle.visible = false;
   clearElves();
@@ -563,7 +574,8 @@ async function startAR() {
   let session;
   try {
     session = await navigator.xr.requestSession('immersive-ar', {
-      optionalFeatures: ['hit-test', 'local-floor', 'dom-overlay'],
+      optionalFeatures: ['hit-test', 'local-floor', 'dom-overlay', 'depth-sensing'],
+      depthSensing: { usagePreference: ['cpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] },
       domOverlay: { root: $('ui') },
     });
     session.addEventListener('end', () => {
@@ -575,6 +587,10 @@ async function startAR() {
     clearElves();
     showWorld(false);
     circle.visible = shadowFloor.visible = false;
+    // three.js only understands GPU depth and would throw every frame on ours, so hide the feature from it
+    const features = [...(session.enabledFeatures ?? [])].filter((f) => f !== 'depth-sensing');
+    Object.defineProperty(session, 'enabledFeatures', { value: features });
+    resetDepth();
     await renderer.xr.setSession(session);
     Object.assign(floor, { wait: 0, steady: 0, known: false });
     setMode('place');
@@ -632,8 +648,12 @@ function placeArena(y, spot) {
   f.y = 0;
   f.normalize();
   const far = spot ? clamp(Math.hypot(spot.x - camPos.x, spot.z - camPos.z), 1.4, 2.2) : 1.7;
-  arena.position.set(camPos.x + f.x * far, y, camPos.z + f.z * far);
-  arena.updateMatrixWorld(true);
+  // Step closer if something real stands between the player and that spot
+  for (const d of [far, 1.3, 1.0, 0.8]) {
+    arena.position.set(camPos.x + f.x * d, y, camPos.z + f.z * d);
+    arena.updateMatrixWorld(true);
+    if (!hidden({ x: 0, z: 0 })) break;
+  }
   floor.y = y;
   reticle.visible = false;
   readPlayer();
@@ -774,7 +794,7 @@ function resize() {
 }
 addEventListener('resize', resize);
 
-function updateHud() {
+function updateHud(dt) {
   const t = Math.max(0, Math.ceil(game.time));
   $('time').textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
   $('time').classList.toggle('low', t <= 15);
@@ -784,6 +804,16 @@ function updateHud() {
   $('reach').classList.toggle('near', !!t0);
   $('reach').classList.toggle('open', !!t0?.open);
   if (game.cd <= 0) $('reach').classList.remove('miss');
+
+  // Hints about hiding
+  if (game.xr) {
+    game.lost = real.active && !real.blinking && hidden(real) ? game.lost + dt : 0;
+    if (game.lost > 1.2 && msgT <= 0) { say('It is hiding behind something. Go around!', 2); game.lost = -4; }
+    if (!depth.ready && !game.told && HUNT_TIME - game.time > 8) {
+      game.told = true;
+      say('This phone is not measuring distances, so the elf cannot hide behind things.', 5);
+    }
+  }
 
   // Arrow points toward the nearest elf when none are on screen
   const vis = all.filter((r) => r.active);
@@ -808,6 +838,13 @@ function step(dt, frame) {
     camera.lookAt(0, portrait ? 0.42 : 0.5, 0);
   } else if (!game.xr && mode !== 'end') updatePractice(dt);
   readPlayer();
+  if (game.xr && frame) {
+    const vp = renderer.xr.getCamera().cameras[0]?.viewport;
+    const view = frame.getViewerPose(renderer.xr.getReferenceSpace())?.views?.[0];
+    const c = renderer.domElement;
+    updateDepth(frame, view, vp?.z || c.width, vp?.w || c.height);
+    setOcclusion(mode !== 'place' && !game.waiting, dt); // always show it until it has been seen once
+  }
   if (mode === 'place' && frame) updatePlacement(dt, frame);
   else if (game.xr && frame) refineFloor(dt, frame);
 
@@ -825,7 +862,7 @@ function step(dt, frame) {
   updateMist(dt);
   for (const m of prints) if (m.visible && (m.material.opacity -= dt * 0.4) <= 0) m.visible = false;
   if ((msgT -= dt) <= 0) $('msg').textContent = '';
-  if (game.mode === 'hunt') updateHud();
+  if (game.mode === 'hunt') updateHud(dt);
 }
 
 let last = 0;
@@ -838,5 +875,5 @@ renderer.setAnimationLoop((now, frame) => {
 
 goMenu();
 if (new URLSearchParams(location.search).has('debug')) {
-  window.alv = { floor, arena, setMode, showWorld, fakeAR: (f) => { hitSource = {}; floorSpace = f; game.xr = true; }, game, real, decoys, all, camera, look, player, keys, step, grab, target, distTo, aimError, renderer, scene, THREE };
+  window.alv = { depth, hidden, floor, arena, setMode, showWorld, fakeAR: (f) => { hitSource = {}; floorSpace = f; game.xr = true; }, game, real, decoys, all, camera, look, player, keys, step, grab, target, distTo, aimError, renderer, scene, THREE };
 }

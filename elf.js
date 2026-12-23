@@ -1,5 +1,6 @@
 // The alv: a procedural, animated model. No external assets.
 import * as THREE from 'three';
+import { addOcclusion } from './occlusion.js?v=3';
 
 export const GLOW = 0xa8f0d0;
 
@@ -117,6 +118,7 @@ export class Elf {
           totalEmissiveRadiance += glow * edge * step(0.001, uDissolve) * 1.6;
           float fres = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 3.0);
           totalEmissiveRadiance += glow * fres * uRim;`);
+      addOcclusion(s, { bias: 0.1, solid: true });
     };
     m.customProgramCacheKey = () => 'alv';
     return m;
