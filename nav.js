@@ -145,6 +145,12 @@ export function rebuildMap(px, pz, openArea) {
     for (let i = 3; i < N - 3; i++) {
       const c = j * N + i;
       if (near[c]) continue;
+      if (openArea?.soft) { // unseen floor may be crossed, but costs more (2) than floor that was seen (1)
+        let k = 0;
+        for (let dj = -N; dj <= N; dj += N) for (let di = -1; di <= 1; di++) k += seen[c + dj + di];
+        walkable[c] = k >= 2 ? 1 : Math.hypot(cx(c) - openArea.x, cz(c) - openArea.z) < openArea.r ? 2 : 0;
+        continue;
+      }
       if (openArea) {
         walkable[c] = Math.hypot(cx(c) - openArea.x, cz(c) - openArea.z) < openArea.r ? 1 : 0;
         continue;
@@ -166,7 +172,7 @@ export function rebuildMap(px, pz, openArea) {
   spread(seeds, playerDist, null, null);
 }
 
-export const canWalk = (x, z) => { const c = cell(x, z); return c >= 0 && walkable[c] === 1; };
+export const canWalk = (x, z) => { const c = cell(x, z); return c >= 0 && walkable[c] > 0; };
 export const isSolid = (x, z) => { const c = cell(x, z); return c >= 0 && near[c] === 1; };
 export const walkFromPlayer = (x, z) => { const c = cell(x, z); return c < 0 ? Infinity : playerDist[c]; };
 
@@ -251,7 +257,7 @@ function spread(seeds, dist, from, avoid, goal = -1) {
     for (const [o, len] of STEPS) {
       const n = c + o;
       if (!walkable[n] || done[n]) continue;
-      let cost = len * C;
+      let cost = len * C * (walkable[n] === 2 ? 2 : 1);
       if (avoid) cost += Math.max(0, 1.1 - Math.hypot(cx(n) - avoid.x, cz(n) - avoid.z)) * 0.9;
       if (dist[c] + cost < dist[n]) { dist[n] = dist[c] + cost; if (from) from[n] = c; push(n, dist[n]); }
     }
@@ -310,6 +316,7 @@ export function pickSpot(player, range, others, far = 2.5, roomy = 0, least = 0)
     const d = Math.hypot(x - player.x, z - player.z);
     if (d < least) continue;
     if (roomy) {
+      if (walkable[c] !== 1) continue;
       let open = 0;
       for (let k = 0; k < 8; k++) if (canWalk(x + Math.sin(k * 0.785) * roomy, z + Math.cos(k * 0.785) * roomy)) open++;
       if (open < 8) continue;
