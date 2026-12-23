@@ -1,6 +1,6 @@
-// The AR view: camera picture behind, 3D characters in front, turned by the phone's motion sensors.
-// Units are metres. The player is at 0,0 holding the phone 1.45 m up; characters roam 2.4-5 m away.
-// Characters stay relative to the player: phone GPS wobbles too much to pin them to exact spots.
+// The AR view: camera picture behind, painted zones and 3D characters in front, turned by the phone's motion sensors.
+// Units are metres and the world is the map: x is map right, -z is map up, the lens is 1.45 m above flat ground.
+// The compass lines the world up with the land. Each character stays inside its own zone, wherever you point the camera.
 const AR=(()=>{
 const T=THREE,PI=Math.PI,mats={};
 const mat=(c,o=1)=>mats[c+o]??=new T.MeshStandardMaterial({color:c,roughness:.65,transparent:o<1,opacity:o,side:o<1?T.DoubleSide:T.FrontSide});
@@ -63,39 +63,67 @@ a=>{const b=a.body;a.hover=.38;ball(b,'#ffc928',0,.36,-.06,.24,.32,.24,[.3,0,0])
 ];
 const build=k=>{const a={k,root:new T.Group(),legs:[],arms:[],wings:[],eyes:[],hover:0,phase:0,amp:0};a.body=group(a.root,0,0,0);make[k](a);return a};
 
-let R,scene,cam,sun,video,actor=null,old=[],stream=null,h0=0,last=0,hop=0;
-let yaw=0,pitch=-.16,dev=null,base=null,seen=false;
+let R,scene,cam,sun,floor,grid,gridKey='',video,actor=null,old=[],stream=null,last=0,hop=0,onSpot=()=>{};
+let yaw=0,pitch=-.2,turn=0,dev=null,base=0,off=null,rel=false;
 const UP=new T.Vector3(0,1,0),V=new T.Vector3(),Q=new T.Quaternion(),E=new T.Euler();
-const init=(canvas,v)=>{video=v;R=new T.WebGLRenderer({canvas,alpha:true,antialias:true});R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
- scene=new T.Scene();cam=new T.PerspectiveCamera(60,1,.1,40);cam.position.y=1.45;scene.add(new T.HemisphereLight('#ffffff','#a59a86',2));
- sun=new T.DirectionalLight('#fff3dc',2.4);sun.position.set(-4,8,4);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-8,right:8,top:8,bottom:-8});sun.shadow.normalBias=.03;scene.add(sun);
- const f=new T.Mesh(new T.PlaneGeometry(30,30),new T.ShadowMaterial({opacity:.35}));f.rotation.x=-PI/2;f.receiveShadow=true;scene.add(f);
+const init=(canvas,v,spot)=>{video=v;onSpot=spot;R=new T.WebGLRenderer({canvas,alpha:true,antialias:true});R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+ scene=new T.Scene();cam=new T.PerspectiveCamera(60,1,.1,200);cam.position.y=1.45;scene.add(new T.HemisphereLight('#ffffff','#a59a86',2));
+ sun=new T.DirectionalLight('#fff3dc',2.4);sun.position.set(-4,8,4);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-8,right:8,top:8,bottom:-8});sun.shadow.normalBias=.03;scene.add(sun,sun.target);
+ floor=new T.Mesh(new T.PlaneGeometry(40,40),new T.ShadowMaterial({opacity:.35,depthWrite:false}));floor.rotation.x=-PI/2;floor.receiveShadow=true;floor.renderOrder=5;scene.add(floor);grid=new T.Group();scene.add(grid);
  new ResizeObserver(size).observe(canvas.parentElement)};
 const size=()=>{const p=R.domElement.parentElement,w=p.clientWidth||1,h=p.clientHeight||1;R.setPixelRatio(Math.min(2,devicePixelRatio||1));R.setSize(w,h,false);cam.aspect=w/h;cam.fov=w>h?48:60;cam.updateProjectionMatrix()};
 // Heading of the view: 0 is straight ahead (-z), growing to the right
 const heading=q=>{V.set(0,0,-1).applyQuaternion(q);if(Math.abs(V.y)>.95)V.set(0,V.y<0?1:-1,0).applyQuaternion(q);return Math.atan2(V.x,-V.z)};
-const onTurn=e=>{if(e.alpha===null||e.beta===null)return;const r=PI/180,o=(screen.orientation?.angle??self.orientation??0)*r;
- E.set(e.beta*r,e.alpha*r,-e.gamma*r,'YXZ');Q.setFromEuler(E).multiply(new T.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2)).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),-o));
- if(!seen){seen=true;base=heading(Q);dev=Q.clone()} // carry on facing the way the view already faced
- dev.copy(Q)};
-const sensors=async()=>{seen=false;dev=null;removeEventListener('deviceorientation',onTurn);
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+const pose=e=>{const r=PI/180,o=(screen.orientation?.angle??self.orientation??0)*r;
+ return new T.Quaternion().setFromEuler(E.set(e.beta*r,e.alpha*r,-e.gamma*r,'YXZ')).multiply(new T.Quaternion(-Math.SQRT1_2,0,0,Math.SQRT1_2)).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),-o))};
+// off turns the gyro's own zero into true compass bearings: smooth gyro for looking, slow compass for north
+const north=v=>{off=off===null?v:off+wrap(v-off)*.015};
+const onTurn=e=>{if(e.alpha===null||e.beta===null)return;const q=pose(e);
+ if(!rel){rel=true;off=null;base=heading(q)}
+ dev=q;
+ if(e.absolute)off=0;
+ // iPhone: the compass follows the top edge of the phone, so it only means something while that edge isn't pointing at the sky
+ else if(e.webkitCompassHeading>=0&&!(e.webkitCompassAccuracy<0)&&e.beta>-60&&e.beta<(off===null?82:70))north((e.webkitCompassHeading+e.alpha)*PI/180)};
+const onNorth=e=>{if(e.alpha===null||e.beta===null)return;const q=pose(e);if(!rel){dev=q;off=0}else if(dev)north(heading(q)-heading(dev))};
+const deaf=()=>{removeEventListener('deviceorientation',onTurn);removeEventListener('deviceorientationabsolute',onNorth);dev=null;off=null;rel=false};
+const sensors=async()=>{deaf();yaw=0;
  try{const ask=self.DeviceOrientationEvent?.requestPermission;if(ask&&await ask.call(DeviceOrientationEvent)!=='granted')return false}catch{return false}
- addEventListener('deviceorientation',onTurn);return true};
+ addEventListener('deviceorientation',onTurn);addEventListener('deviceorientationabsolute',onNorth);return true};
 const camera=async()=>{if(stream?.active)return true;
  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();return true}
  catch{stream?.getTracks().forEach(t=>t.stop());stream=null;return false}};
-const stop=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null;if(video)video.srcObject=null;removeEventListener('deviceorientation',onTurn);dev=null;seen=false};
-const at=(ang,r)=>new T.Vector3(Math.sin(ang)*r,0,-Math.cos(ang)*r);
+const stop=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null;if(video)video.srcObject=null;deaf()};
 const leave=()=>{if(actor){actor.bye=.35;old.push(actor);actor=null}};
-const spawn=k=>{leave();aimCam();h0=heading(cam.quaternion);const s=Math.random()<.5?-1:1;actor=build(k);actor.root.position.copy(at(h0+s*.75,5));actor.goal=at(h0+s*.03,3.1);actor.age=0;actor.wait=0;actor.greet=true;scene.add(actor.root)};
-const call=()=>{if(!actor)return;h0=heading(cam.quaternion);actor.goal=at(h0,2.6);actor.greet=true;actor.wait=0};
-const wander=()=>{const p=actor.root.position,now=Math.atan2(p.x,-p.z);let d=now-h0;d=Math.atan2(Math.sin(d),Math.cos(d));d=Math.max(-1.7,Math.min(1.7,d+(Math.random()-.5)*2.1-d*.35));actor.goal=at(h0+d,2.4+Math.random()*2.6)};
+// Where the player stands and which bearing the map's top points to
+const place=(x,y,t)=>{turn=t*PI/180;cam.position.set(x,1.45,-y);floor.position.set(x,0,-y);sun.target.position.set(x,0,-y);sun.position.set(x-4,8,4-y)};
+const flat=(w,h,m,x,z,o)=>{const q=new T.Mesh(new T.PlaneGeometry(w,h),m);q.rotation.x=-PI/2;q.position.set(x,0,z);q.renderOrder=o;grid.add(q);return q};
+const paint=(c,o=1,map=null)=>new T.MeshBasicMaterial({color:c,transparent:true,opacity:o,map,depthWrite:false});
+const digits=[];
+const digit=n=>{if(digits[n])return digits[n];const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');g.font='200px "Lilita One",Impact,sans-serif';g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';g.lineWidth=26;g.strokeStyle='#1b1b1b';g.strokeText(n,128,138);g.fillStyle='#fff';g.fillText(n,128,138);return digits[n]=new T.CanvasTexture(c)};
+// zones: ten colours (null until met); cur: the zone the player is in
+const zones=(cols,colours,cur)=>{const key=[cols,colours,cur].join();if(key===gridKey)return;gridKey=key;
+ grid.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});grid.clear();
+ const rows=10/cols,W=cols*10,H=rows*10,L=.32,white=paint('#ffffff'),dark=paint('#1b1b1b',.75),pop=paint('#ffd23f');
+ const mid=i=>[(i%cols+.5)*10-W/2,(Math.floor(i/cols)+.5)*10-H/2];
+ colours.forEach((c,i)=>{const[x,z]=mid(i);flat(10,10,paint(c||'#ffffff',(c?.38:.1)+(i===cur?.08:0)),x,z,0);flat(3.4,3.4,paint('#ffffff',.95,digit(i+1)),x,z,4)});
+ for(const[m,w,o]of[[dark,L+.2,1],[white,L,2]]){for(let c=0;c<=cols;c++)flat(w,H+w,m,c*10-W/2,0,o);for(let c=0;c<=rows;c++)flat(W+w,w,m,0,c*10-H/2,o)}
+ if(cur>=0){const[x,z]=mid(cur),w=L+.1;for(const s of[-5,5]){flat(w,10+w,pop,x+s,z,3);flat(10+w,w,pop,x,z+s,3)}}};
+const inView=(p,m=1)=>{V.set(p.x,.6,p.z).project(cam);return V.z<1&&Math.abs(V.x)<m&&V.y>-1&&V.y<(m<1?.6:1)};
+const near=(a,b)=>{const p=cam.position,x=b.x-a.x,z=b.z-a.z,l=x*x+z*z||1,k=Math.max(0,Math.min(1,((p.x-a.x)*x+(p.z-a.z)*z)/l));return Math.hypot(a.x+x*k-p.x,a.z+z*k-p.z)};
+const spotIn=b=>new T.Vector3(b[0]+(Math.random()-.5)*7.6,0,-b[1]+(Math.random()-.5)*7.6);
+// Arrive somewhere in the zone that the camera isn't pointing at
+const spawn=(k,home,known)=>{leave();aimCam(1);let best,score=-1;
+ for(let i=0;i<40;i++){const p=spotIn(home),d=Math.hypot(p.x-cam.position.x,p.z-cam.position.z),v=(inView(p,1.4)?0:20)+Math.min(d,3.5);if(v>score){score=v;best=p}}
+ actor=build(k);actor.home=home;actor.known=known;actor.root.position.copy(best);actor.root.rotation.y=Math.random()*6;actor.age=0;actor.wait=.5;actor.look=0;scene.add(actor.root)};
+const wander=()=>{const p=actor.root.position;let best,score=-1;for(let i=0;i<14;i++){const g=spotIn(actor.home),d=near(p,g);if(d>1.7){actor.goal=g;return}if(d>score){score=d;best=g}}actor.goal=best};
 const face=(a,x,z,dt)=>{let d=Math.atan2(x,z)-a.root.rotation.y;d=Math.atan2(Math.sin(d),Math.cos(d));a.root.rotation.y+=d*Math.min(1,dt*7)};
-const aimCam=()=>{if(dev){Q.setFromAxisAngle(UP,base-yaw).multiply(dev);cam.quaternion.slerp(Q,.45)}else cam.quaternion.setFromEuler(E.set(pitch,-yaw,0,'YXZ'));cam.updateMatrixWorld()};
+const aimCam=k=>{if(dev){Q.setFromAxisAngle(UP,(off===null?base:turn-off)-yaw).multiply(dev);cam.quaternion.slerp(Q,k||.45)}else cam.quaternion.setFromEuler(E.set(pitch,-yaw,0,'YXZ'));cam.updateMatrixWorld()};
 const move=(a,t,dt)=>{let walking=0;const p=a.root.position;
  if(a===actor){a.age+=dt;
-  if(a.goal){const x=a.goal.x-p.x,z=a.goal.z-p.z,l=Math.hypot(x,z),s=.85*dt;face(a,x,z,dt);if(l<=s){a.goal=null;a.wait=a.greet?3.2:1+Math.random()*2.2;a.wave=a.greet?2.4:0;a.greet=false}else{p.x+=x/l*s;p.z+=z/l*s;walking=1}}
-  else{face(a,-p.x,-p.z,dt);if((a.wait-=dt)<=0)wander()}
+  a.look=inView(p,.85)?a.look+dt:0;if(!a.known&&a.look>.35){a.known=true;a.goal=null;a.wait=3.2;a.wave=2.4;onSpot(a.k)}
+  if(a.goal){const x=a.goal.x-p.x,z=a.goal.z-p.z,l=Math.hypot(x,z),s=.85*dt;face(a,x,z,dt);if(l<=s){a.goal=null;a.wait=1+Math.random()*2.2}else{p.x+=x/l*s;p.z+=z/l*s;walking=1}}
+  else{if(a.known)face(a,cam.position.x-p.x,cam.position.z-p.z,dt);if((a.wait-=dt)<=0)wander()}
  }
  a.wave=Math.max(0,(a.wave||0)-dt);a.amp+=(walking-a.amp)*Math.min(1,dt*8);a.phase+=dt*9;
  const f=a.phase,m=a.amp,j=hop>0&&a===actor?Math.sin((1-hop/.55)*PI)*.35:0;
@@ -108,10 +136,8 @@ const move=(a,t,dt)=>{let walking=0;const p=a.root.position;
 const free=a=>{scene.remove(a.root);a.root.traverse(o=>{if(o.geometry&&o.geometry!==S1)o.geometry.dispose()})};
 const frame=ms=>{const t=ms/1000,dt=Math.min(.05,Math.max(0,t-last));last=t;hop=Math.max(0,hop-dt);aimCam();
  if(actor)move(actor,t,dt);old=old.filter(a=>{a.bye-=dt;if(a.bye<=0){free(a);return false}move(a,t,dt);return true});R.render(scene,cam)};
-// 0 when the character is in view, -1 or 1 for which way to turn
-const side=()=>{if(!actor)return 0;const p=actor.root.position;let d=Math.atan2(p.x,-p.z)-heading(cam.quaternion);d=Math.atan2(Math.sin(d),Math.cos(d));const half=Math.atan(Math.tan(cam.fov*PI/360)*cam.aspect);return Math.abs(d)<half?0:Math.sign(d)};
 const drag=(dx,dy)=>{const h=R.domElement.clientHeight||1,k=cam.fov*PI/180/h;yaw-=dx*k;if(!dev)pitch=Math.max(-.9,Math.min(.6,pitch+dy*k))};
 const ray=new T.Raycaster();
 const hit=(x,y)=>{if(!actor)return false;const b=R.domElement.getBoundingClientRect();ray.setFromCamera(new T.Vector2((x-b.left)/b.width*2-1,1-(y-b.top)/b.height*2),cam);return ray.ray.intersectsBox(new T.Box3().setFromObject(actor.root))};
-return{init,sensors,camera,stop,spawn,leave,call,frame,side,drag,hit,build,jump:()=>{hop=.55},get heading(){return heading(cam.quaternion)},get live(){return!!stream},get moving(){return!!dev},get where(){return actor&&actor.root.position.toArray()}}
+return{init,sensors,camera,stop,spawn,leave,place,zones,frame,drag,hit,build,jump:()=>{hop=.55},get heading(){return heading(cam.quaternion)},get bearing(){return((heading(cam.quaternion)+turn)*180/PI+720)%360},get live(){return!!stream},get moving(){return!!dev},get compass(){return off!==null},get seen(){return!!actor&&inView(actor.root.position)},get where(){return actor&&actor.root.position.toArray()}}
 })();

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Backyard ten</title>
-<meta name="claude:search" content="An augmented reality walking game. A piece of land is split into ten 10 metre squares, and each has its own 3D cartoon character that walks around you over the live camera picture. Turn to look around, tap to talk, and find all ten. Without a camera or GPS it shows painted scenes and a tap-to-walk map. Similar to a location-based creature hunt.">
+<meta name="claude:search" content="An augmented reality walking game. A piece of land is split into ten 10 metre squares, and the grid is painted on the ground in the live camera picture. Each zone has its own 3D cartoon character roaming inside it. Point the camera around to spot it, tap to talk, and find all ten. Without a camera or GPS it shows painted scenes and a tap-to-walk map. Similar to a location-based creature hunt.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@600;800&display=swap">
 <style>
@@ -21,11 +21,9 @@ select{background:#fff;color:#1b1b1b;width:100%}
 #scene{position:relative;overflow:hidden}
 #back,#cam,#who{position:absolute;inset:0;width:100%;height:100%}
 #cam{object-fit:cover}#who{touch-action:none;cursor:grab}
-#look{position:absolute;top:50%;padding:10px 14px;border-radius:12px;background:var(--pop);color:#1b1b1b;font-weight:800}
-#look.l{left:12px}#look.r{right:12px}
 #lens{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);white-space:nowrap}
-#say{position:absolute;z-index:2;top:14px;left:16px;right:16px;margin:auto;max-width:460px;background:#fff;color:#1b1b1b;border-radius:18px;padding:12px 16px;box-shadow:0 5px 0 #0003}
-#say h2{font-size:28px}#say p{margin:4px 0 0}
+#say{position:absolute;z-index:2;top:14px;left:16px;right:16px;margin:auto;max-width:460px;background:#fff;color:#1b1b1b;border-radius:16px;padding:8px 14px;box-shadow:0 5px 0 #0003}
+#say h2{font-size:22px}#say p{margin:2px 0 0;font-size:15px;line-height:1.3}
 #panel{padding:12px max(16px,env(safe-area-inset-right)) 14px max(16px,env(safe-area-inset-left));display:grid;gap:10px;align-content:center}
 .row{display:flex;gap:10px;align-items:center;justify-content:space-between}
 #count{font:400 24px/1 "Lilita One",Impact,sans-serif;white-space:nowrap}
@@ -41,9 +39,6 @@ input[type=range]{width:100%;height:44px;accent-color:var(--pop);margin:0}
 #note{background:#fff;color:#1b1b1b;border-radius:12px;padding:10px 14px}
 #note:empty{display:none}
 @media(min-width:860px){body{grid-template:minmax(0,1fr)/minmax(0,1fr) 380px}}
-@media(prefers-reduced-motion:no-preference){
-#look{animation:nudge .7s infinite alternate}
-@keyframes nudge{to{transform:translateY(-6px)}}}
 </style>
 </head>
 <body>
@@ -51,7 +46,6 @@ input[type=range]{width:100%;height:44px;accent-color:var(--pop);margin:0}
   <svg id="back" viewBox="0 0 800 600" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
   <video id="cam" playsinline muted hidden></video>
   <canvas id="who" role="button" tabindex="0" aria-label="Talk to the character"></canvas>
-  <div id="look" hidden></div>
   <button id="lens" hidden>Turn camera on</button>
   <div id="say" aria-live="polite"><h2 id="name"></h2><p id="line"></p><p id="tip" hidden>Drag the picture to look around. To look by turning, allow motion access for this site.</p></div>
 </main>
@@ -62,14 +56,15 @@ input[type=range]{width:100%;height:44px;accent-color:var(--pop);margin:0}
     <label for="shape">Shape of the ten squares</label>
     <select id="shape"><option value="5">50 m by 20 m block</option><option value="10">100 m by 10 m strip</option></select>
     <label for="turn" id="turnl"></label>
-    <input id="turn" type="range" min="0" max="355" step="5">
+    <input id="turn" type="range" min="0" max="355" step="1">
+    <button class="quiet" id="face">Line up with where I’m pointing</button>
   </div>
-  <div class="row"><button id="call">Call them over</button><button class="quiet" id="opts" aria-expanded="false">Fit to land</button><button class="quiet" id="menu">Menu</button></div>
+  <div class="row"><button class="quiet" id="opts" aria-expanded="false">Fit to land</button><button class="quiet" id="menu">Menu</button></div>
 </section>
 <div id="start"><div>
   <svg id="parade" viewBox="0 0 800 300" aria-hidden="true"></svg>
   <h1>Backyard ten</h1>
-  <p id="intro">Ten squares, 10 metres each, laid out around you. Someone different lives in every one, and you’ll see them walking about through your camera. Stand in the middle of your property to begin.</p>
+  <p id="intro">Ten squares, 10 metres each, laid out around you. Someone different roams in every one. The zones are marked on the ground in your camera, and you have to look around to find who’s there. Stand in the middle of your property to begin.</p>
   <div id="note" role="status"></div>
   <button id="gps">Start where I’m standing</button>
   <button id="resume" class="quiet">Carry on my last game</button>
@@ -77,7 +72,7 @@ input[type=range]{width:100%;height:44px;accent-color:var(--pop);margin:0}
   <p id="safe">Look up while you walk, and skip any square that falls on a road, water or a neighbour’s land. Your location and camera picture stay on this phone.</p>
 </div></div>
 <script src="three.min.js"></script>
-<script src="ar.js"></script>
+<script src="ar.js?v=3"></script>
 <script>
 {
 const $=i=>document.getElementById(i);
@@ -152,19 +147,22 @@ const paint=p=>{
 const tune=(i,all)=>{try{audio??=new(self.AudioContext||webkitAudioContext)();audio.resume();
  const t=audio.currentTime,base=220*2**(i/7);(all?[0,4,7,12,16,19,24]:[0,[4,3,7,5][i%4],7,12]).forEach((s,k)=>{const o=audio.createOscillator(),g=audio.createGain();o.type=['triangle','square','sawtooth','sine'][i%4];o.frequency.value=base*2**(s/12);g.gain.setValueAtTime(.09,t+k*.11);g.gain.exponentialRampToValueAtTime(.001,t+k*.11+.25);o.connect(g).connect(audio.destination);o.start(t+k*.11);o.stop(t+k*.11+.3)})}catch{}};
 
-const enter=i=>{cur=i;
- if(i<0){paint(empty);$('name').textContent=empty.n;$('line').textContent=S.met.length>9?'You met all ten. Go back and visit anyone you like.':'Walk into a square and see who turns up.';$('who').tabIndex=-1;$('call').disabled=true;AR.leave();return}
- const k=S.order[i],p=cast[k],fresh=!S.met.includes(k);
- if(fresh)S.met.push(k);save();lineNo=0;paint(p);$('who').tabIndex=0;$('call').disabled=false;
+const meet=k=>{const p=cast[k],fresh=!S.met.includes(k);if(fresh)S.met.push(k);save();lineNo=0;$('who').tabIndex=0;
  $('name').textContent=p.n;$('line').textContent=p.l[0]+(fresh&&S.met.length>9?' And that makes ten. You’ve met everyone!':'');
- AR.spawn(k);tune(k,fresh&&S.met.length>9);try{navigator.vibrate?.(fresh?[80,60,160]:60)}catch{}};
+ tune(k,fresh&&S.met.length>9);try{navigator.vibrate?.(fresh?[80,60,160]:60)}catch{}draw()};
+const enter=i=>{cur=i;$('who').tabIndex=-1;
+ if(i<0){paint(empty);$('name').textContent='Outside the zones';$('line').textContent=S.met.length>9?'You met all ten. Go back and visit anyone you like.':'Follow the lines on the ground and step into a numbered zone.';AR.leave();return}
+ const k=S.order[i];paint(cast[k]);$('name').textContent=`Zone ${i+1}`;
+ $('line').textContent=S.met.includes(k)?`${cast[k].n} is around here. Point your camera to find them.`:'Someone’s in here with you. Point your camera around to find them.';
+ AR.place(...toMap(S.pos),S.turn);AR.spawn(k,mid(i));try{navigator.vibrate?.(40)}catch{}};
 
 const draw=()=>{
+ AR.zones(S.cols,S.order.map(k=>S.met.includes(k)?cast[k].c:null),cur);
  const W=S.cols*10,H=rows()*10,p=toMap(S.pos),m=S.cols>5?4:5,vx=-W/2-m,vy=-H/2-m;
  $('map').setAttribute('viewBox',`${vx} ${vy} ${W+2*m} ${H+2*m}`);
  const x=Math.max(vx+1.5,Math.min(-vx-1.5,p[0])),y=Math.max(vy+1.5,Math.min(-vy-1.5,-p[1]));
  $('map').innerHTML=rep(S.order,(k,i)=>{const[c,d]=mid(i),met=S.met.includes(k);
-  return`<rect x="${c-4.7}" y="${-d-4.7}" width="9.4" height="9.4" rx="1.4" fill="${met?cast[k].c:'#ffffff30'}" ${i===cur?'stroke="#fff" stroke-width=".7"':''}/>`+(met?`<svg x="${c-4}" y="${-d-4.2}" width="8" height="8.6" viewBox="0 0 400 400">${cast[k].a}</svg>`:`<text x="${c}" y="${-d+1.6}" text-anchor="middle" font-size="5" font-family="Lilita One,Impact,sans-serif" fill="#fff">?</text>`)})
+  return`<rect x="${c-4.7}" y="${-d-4.7}" width="9.4" height="9.4" rx="1.4" fill="${met?cast[k].c:'#ffffff30'}" ${i===cur?'stroke="#fff" stroke-width=".7"':''}/>`+(met?`<svg x="${c-4}" y="${-d-4.2}" width="8" height="8.6" viewBox="0 0 400 400">${cast[k].a}</svg>`:`<text x="${c}" y="${-d+1.6}" text-anchor="middle" font-size="5" font-family="Lilita One,Impact,sans-serif" fill="#fff">${i+1}</text>`)})
  +`<circle cx="${x}" cy="${y}" r="1.6" fill="#1b1b1b" stroke="#fff" stroke-width=".7"/><g transform="translate(${-vx-m/2} ${vy+m/2}) rotate(${-S.turn})"><path d="M0-1.9L1.2 1.4 0 .7-1.2 1.4z" fill="#ffd23f"/></g>`;
  $('count').textContent=`${S.met.length} of 10 met`;
  const left=S.order.map((k,i)=>i).filter(i=>!S.met.includes(S.order[i])).sort((a,b)=>gap(p,a)-gap(p,b));
@@ -184,7 +182,7 @@ const fresh=()=>{S.met=[];S.order=shuffle();S.pos=[0,0];target=null};
 let perms=null;try{self.claude?.use?.('permissions')?.then(p=>perms=p)}catch{}
 const lens=async()=>{const s=AR.sensors();if(perms)try{await perms.request(['camera','motion'])}catch{}
  const ok=await AR.camera();if(!mode){AR.stop();return}
- $('cam').hidden=!ok;$('lens').hidden=ok;await s;setTimeout(()=>{$('tip').hidden=AR.moving},1500);return ok};
+ $('cam').hidden=!ok;$('lens').hidden=ok;await s;return ok};
 $('lens').onclick=async()=>{$('lens').textContent='Asking for the camera';const ok=await lens();$('lens').textContent=ok?'Turn camera on':'Camera is blocked here. Try again'};
 const stop=()=>{if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;lock?.release?.().catch(()=>{});lock=null};
 const awake=async()=>{try{lock=await navigator.wakeLock?.request('screen')}catch{}};
@@ -201,12 +199,13 @@ const track=isNew=>{stop();mode='gps';filt=null;let count=0;const began=Date.now
    if(a>40){$('note').textContent=`Your phone only knows where you are to within ${Math.round(a)} m. Go outside, and turn on Precise Location for your browser.`;return}
    if(isNew&&!(count>=3&&a<=12)&&Date.now()-began<10000){$('note').textContent=`Finding you, within ${Math.round(a)} m so far. Stand still.`;return}
    if(isNew){fresh();S.anchor=[filt.la,filt.lo]}
-   $('note').textContent='';place();save();open();return}
-  place();check()},
+   $('note').textContent='';place(true);save();open();return}
+  place();draw()},
  e=>{if(e.code===1){stop();mode='';AR.stop();$('cam').hidden=true;$('lens').hidden=true;show();$('note').textContent='Location is blocked. Allow it for this site in your browser settings, then try again.'}
   else if(!$('start').hidden)$('note').textContent='No location signal yet. Try outside, away from buildings.';else $('hint').textContent='Lost GPS signal'},
  {enableHighAccuracy:true,maximumAge:0,timeout:20000})};
-const place=()=>{const[la,lo]=S.anchor;S.pos=[(filt.lo-lo)*111320*Math.cos(la*Math.PI/180),(filt.la-la)*110574]};
+let fix=null,follow=false;
+const place=now=>{const[la,lo]=S.anchor;fix=[(filt.lo-lo)*111320*Math.cos(la*Math.PI/180),(filt.la-la)*110574];if(now)S.pos=fix};
 
 const show=()=>{$('start').hidden=false;$('note').textContent=embedded?'This preview can’t use your location, so you walk by tapping the map. Real walking works once the game is on its own website. The camera works here in most web browsers, but not in the Claude app.':'';
  $('gps').hidden=embedded||!navigator.geolocation;$('safe').hidden=embedded;$('play').className=embedded?'':'quiet';
@@ -220,30 +219,35 @@ $('opts').onclick=()=>{const h=$('setup').hidden=!$('setup').hidden;$('opts').se
 $('shape').value=S.cols;$('turn').value=S.turn;
 $('shape').onchange=e=>{S.cols=+e.target.value;cur=-2;target=null;save();check()};
 $('turn').oninput=e=>{S.turn=+e.target.value;target=null;save();check()};
-const talk=()=>{if(cur<0)return;const p=cast[S.order[cur]];$('line').textContent=p.l[++lineNo%p.l.length];AR.jump()};
+const talk=()=>{if(cur<0||$('who').tabIndex<0)return;const p=cast[S.order[cur]];$('line').textContent=p.l[++lineNo%p.l.length];AR.jump()};
 let grab=null;
 $('who').onpointerdown=e=>{grab={x:e.clientX,y:e.clientY,d:0};$('who').setPointerCapture(e.pointerId)};
 $('who').onpointermove=e=>{if(!grab)return;const dx=e.clientX-grab.x,dy=e.clientY-grab.y;grab.d+=Math.abs(dx)+Math.abs(dy);grab.x=e.clientX;grab.y=e.clientY;AR.drag(dx,dy)};
 $('who').onpointerup=e=>{if(grab&&grab.d<12&&AR.hit(e.clientX,e.clientY))talk();grab=null};$('who').onpointercancel=()=>grab=null;
-$('call').onclick=()=>AR.call();
+$('face').onclick=()=>{S.turn=Math.round(AR.bearing)%360;$('turn').value=S.turn;target=null;save();check()};
 $('who').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();talk()}};
 const aim=e=>{if(mode!=='play')return;const q=new DOMPoint(e.clientX,e.clientY).matrixTransform($('map').getScreenCTM().inverse());target=toLand([q.x,-q.y])};
 $('map').onpointerdown=aim;$('map').onpointermove=e=>{if(e.buttons)aim(e)};
 const keys={};
 addEventListener('keydown',e=>{if(e.key.startsWith('Arrow')&&mode==='play'&&!/INPUT|SELECT/.test(e.target.tagName)){keys[e.key]=1;e.preventDefault()}});
 addEventListener('keyup',e=>delete keys[e.key]);addEventListener('blur',()=>{for(const k in keys)delete keys[k]});
-let last=0;
+// The floor holds still while you stand still, and glides after you once GPS says you have really moved
+const glide=dt=>{if(mode!=='gps'||!fix||!$('start').hidden)return;const a=fix[0]-S.pos[0],b=fix[1]-S.pos[1],l=Math.hypot(a,b);
+ if(l>1.5)follow=true;else if(l<.3)follow=false;if(!follow)return;const k=Math.min(1,dt*2.5);S.pos=[S.pos[0]+a*k,S.pos[1]+b*k];check()};
+const tips=()=>{$('tip').hidden=AR.moving&&(AR.compass||mode!=='gps');$('tip').textContent=AR.moving?'Tip the top of your phone down towards the ground for a moment, so the lines can find north.':'Drag the picture to look around. To look by turning, allow motion access for this site.'};
+let last=0,tipped=0;
 const step=t=>{const dt=Math.min(.05,(t-last)/1000);last=t;
  if(mode==='play'){const v=[(keys.ArrowRight|0)-(keys.ArrowLeft|0),(keys.ArrowUp|0)-(keys.ArrowDown|0)],s=11*dt;let moved=false;
-  if(v[0]||v[1]){target=null;const p=toMap(S.pos),l=Math.hypot(...v),lx=S.cols*5+4,ly=rows()*5+4;S.pos=toLand([Math.max(-lx,Math.min(lx,p[0]+v[0]/l*s)),Math.max(-ly,Math.min(ly,p[1]+v[1]/l*s))]);moved=true}
+  if(v[0]||v[1]){target=null;const p=toMap(S.pos),l=Math.hypot(...v),h=AR.heading,vx=v[0]*Math.cos(h)+v[1]*Math.sin(h),vy=v[1]*Math.cos(h)-v[0]*Math.sin(h),lx=S.cols*5+4,ly=rows()*5+4;S.pos=toLand([Math.max(-lx,Math.min(lx,p[0]+vx/l*s)),Math.max(-ly,Math.min(ly,p[1]+vy/l*s))]);moved=true}
   else if(target){const a=target[0]-S.pos[0],b=target[1]-S.pos[1],l=Math.hypot(a,b);if(l<=s){S.pos=target;target=null;save()}else S.pos=[S.pos[0]+a/l*s,S.pos[1]+b/l*s];moved=true}
   if(moved)check()}
- if($('start').hidden){AR.frame(t);const d=AR.side(),l=$('look');l.hidden=!d;if(d){l.className=d<0?'l':'r';const w=d<0?'Look left':'Look right';if(l.textContent!==w)l.textContent=w}
+ glide(dt);
+ if($('start').hidden){AR.place(...toMap(S.pos),S.turn);AR.frame(t);if(t-tipped>1500){tipped=t;tips()}
   if($('cam').hidden)$('back').setAttribute('viewBox',`${Math.round(Math.sin(AR.heading)*700)} 0 800 600`)}
  requestAnimationFrame(step)};
 $('parade').innerHTML=rep([[3,0,40,.6],[8,560,40,.6],[5,120,10,.7],[1,410,10,.7],[2,250,0,.76]],([k,x,y,s])=>`<g transform="translate(${x} ${y}) scale(${s})">${cast[k].a}</g>`);
-paint(empty);draw();show();
-try{AR.init($('who'),$('cam'));requestAnimationFrame(step)}catch{$('note').textContent='This browser can’t draw 3D, so the characters can’t appear. Try Safari or Chrome.'}
+paint(empty);show();
+try{AR.init($('who'),$('cam'),meet);draw();requestAnimationFrame(step)}catch{$('note').textContent='This browser can’t draw 3D, so the characters can’t appear. Try Safari or Chrome.'}
 }
 </script>
 </body>
