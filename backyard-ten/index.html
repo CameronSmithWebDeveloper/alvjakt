@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backyard ten</title>
+<meta name="claude:search" content="An augmented reality walking game. A piece of land is split into ten 10 metre squares, and each has its own 3D cartoon character that walks around you over the live camera picture. Turn to look around, tap to talk, and find all ten. Without a camera or GPS it shows painted scenes and a tap-to-walk map. Similar to a location-based creature hunt.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@600;800&display=swap">
+<style>
+:root{color-scheme:light;--deep:#17402f;--pop:#ffd23f}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--deep);color:#fff;font:600 16px/1.45 Nunito,system-ui,sans-serif;display:grid;grid-template-rows:minmax(0,1fr) auto;overflow:hidden;transition:background .4s}
+h1,h2{font:400 34px/1.05 "Lilita One",Impact,sans-serif;margin:0}
+button,select{font:800 16px/1.2 Nunito,system-ui,sans-serif;min-height:46px;border-radius:12px;border:0;padding:10px 16px;cursor:pointer}
+button{background:var(--pop);color:#1b1b1b}
+button.quiet{background:#ffffff26;color:#fff}
+select{background:#fff;color:#1b1b1b;width:100%}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+[hidden]{display:none!important}
+#scene{position:relative;overflow:hidden}
+#back,#cam,#who{position:absolute;inset:0;width:100%;height:100%}
+#cam{object-fit:cover}#who{touch-action:none;cursor:grab}
+#look{position:absolute;top:50%;padding:10px 14px;border-radius:12px;background:var(--pop);color:#1b1b1b;font-weight:800}
+#look.l{left:12px}#look.r{right:12px}
+#lens{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);white-space:nowrap}
+#say{position:absolute;z-index:2;top:14px;left:16px;right:16px;margin:auto;max-width:460px;background:#fff;color:#1b1b1b;border-radius:18px;padding:12px 16px;box-shadow:0 5px 0 #0003}
+#say h2{font-size:28px}#say p{margin:4px 0 0}
+#panel{padding:12px max(16px,env(safe-area-inset-right)) 14px max(16px,env(safe-area-inset-left));display:grid;gap:10px;align-content:center}
+.row{display:flex;gap:10px;align-items:center;justify-content:space-between}
+#count{font:400 24px/1 "Lilita One",Impact,sans-serif;white-space:nowrap}
+#hint{margin:0;text-align:right}
+#map{width:100%;max-height:21vh;display:block;touch-action:none;border-radius:12px;background:#0003}
+#map.tap{cursor:crosshair}
+#setup{display:grid;gap:10px}
+input[type=range]{width:100%;height:44px;accent-color:var(--pop);margin:0}
+#start{position:fixed;inset:0;z-index:5;overflow:auto;background:#17402f;display:grid;align-content:center;justify-items:center;padding:20px 16px}
+#start>div{width:100%;max-width:440px;display:grid;gap:12px}
+#start h1{font-size:50px}#start p{margin:0}
+#parade{width:100%;display:block}
+#note{background:#fff;color:#1b1b1b;border-radius:12px;padding:10px 14px}
+#note:empty{display:none}
+@media(min-width:860px){body{grid-template:minmax(0,1fr)/minmax(0,1fr) 380px}}
+@media(prefers-reduced-motion:no-preference){
+#look{animation:nudge .7s infinite alternate}
+@keyframes nudge{to{transform:translateY(-6px)}}}
+</style>
+</head>
+<body>
+<main id="scene">
+  <svg id="back" viewBox="0 0 800 600" preserveAspectRatio="xMidYMax slice" aria-hidden="true"></svg>
+  <video id="cam" playsinline muted hidden></video>
+  <canvas id="who" role="button" tabindex="0" aria-label="Talk to the character"></canvas>
+  <div id="look" hidden></div>
+  <button id="lens" hidden>Turn camera on</button>
+  <div id="say" aria-live="polite"><h2 id="name"></h2><p id="line"></p><p id="tip" hidden>Drag the picture to look around. To look by turning, allow motion access for this site.</p></div>
+</main>
+<section id="panel" aria-label="Map and controls">
+  <div class="row"><div id="count"></div><p id="hint"></p></div>
+  <svg id="map" role="img" aria-label="Map of the ten squares and where you are"></svg>
+  <div id="setup" hidden>
+    <label for="shape">Shape of the ten squares</label>
+    <select id="shape"><option value="5">50 m by 20 m block</option><option value="10">100 m by 10 m strip</option></select>
+    <label for="turn" id="turnl"></label>
+    <input id="turn" type="range" min="0" max="355" step="5">
+  </div>
+  <div class="row"><button id="call">Call them over</button><button class="quiet" id="opts" aria-expanded="false">Fit to land</button><button class="quiet" id="menu">Menu</button></div>
+</section>
+<div id="start"><div>
+  <svg id="parade" viewBox="0 0 800 300" aria-hidden="true"></svg>
+  <h1>Backyard ten</h1>
+  <p id="intro">Ten squares, 10 metres each, laid out around you. Someone different lives in every one, and you’ll see them walking about through your camera. Stand in the middle of your property to begin.</p>
+  <div id="note" role="status"></div>
+  <button id="gps">Start where I’m standing</button>
+  <button id="resume" class="quiet">Carry on my last game</button>
+  <button id="play" class="quiet">Walk around on screen</button>
+  <p id="safe">Look up while you walk, and skip any square that falls on a road, water or a neighbour’s land. Your location and camera picture stay on this phone.</p>
+</div></div>
+<script src="three.min.js"></script>
+<script src="ar.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i);
+const eye=(x,y,r=15,c='#1b1b1b')=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#fff"/><circle cx="${x+r*.12}" cy="${y+r*.1}" r="${r*.6}" fill="${c}"/><circle cx="${x+r*.35}" cy="${y-r*.2}" r="${r*.2}" fill="#fff"/>`;
+const smile=(x,y,w=22,c='#1b1b1b')=>`<path d="M${x-w} ${y}q${w} ${w*1.1} ${w*2} 0" fill="none" stroke="${c}" stroke-width="6" stroke-linecap="round"/>`;
+const rep=(a,f)=>a.map(f).join('');
+// Each character: name, map colour, panel colour, sky pair, hill pair, scenery, drawing, lines
+const cast=[
+{n:'Fergus the gnome',c:'#e8473f',d:'#285c2c',sky:['#8fdcf0','#e9f8d0'],h:['#8ccb5c','#5aa544'],
+ bg:rep([[90,470,1],[230,440,.6],[590,445,.6],[710,480,1.1]],([x,y,s])=>`<g transform="translate(${x} ${y}) scale(${s})"><path d="M-14 0q4-40 0-60h28q-4 20 0 60z" fill="#fff3dc"/><path d="M-60-52q10-60 60-60t60 60z" fill="#e8473f"/><g fill="#fff"><circle cx="-24" cy="-76" r="9"/><circle cx="14" cy="-90" r="8"/><circle cx="32" cy="-64" r="7"/></g></g>`),
+ a:`<path d="M135 370q-25-130 65-130t65 130z" fill="#2f6fc4"/><path d="M225 245q50 30 40 125h-40z" fill="#2459a1"/><path d="M133 318h134v18H132z" fill="#5b3a21"/><rect x="186" y="313" width="28" height="28" rx="4" fill="#ffd23f"/><path d="M128 385q0-26 32-26h32v26zM272 385q0-26-32-26h-32v26z" fill="#4a2d18"/><circle cx="200" cy="205" r="58" fill="#f6bd95"/><path d="M140 205q-12 105 60 125q72-20 60-125q-22 32-60 24q-38 8-60-24z" fill="#fff"/><path d="M212 326q58-26 48-121q-10 18-24 22q8 60-24 99z" fill="#dfe6ee"/><path d="M122 186q40-26 156 0Q258 60 176 20Q176 60 122 186z" fill="#e8473f"/><path d="M278 186Q258 60 176 20q50 70 52 154z" fill="#bd302f"/>${eye(177,196,12)}${eye(223,196,12)}<ellipse cx="200" cy="218" rx="17" ry="13" fill="#ee9670"/>`,
+ l:['Mind the toadstools. I only just painted the spots on.','I’ve guarded this lawn since before it was a lawn.','You haven’t seen a small wheelbarrow, have you?']},
+{n:'Bolt the robot',c:'#f08a24',d:'#374550',sky:['#ffc46b','#ffe8bd'],h:['#a9b4b8','#6f7f87'],
+ bg:rep([[110,400,80],[680,390,95],[250,425,42],[560,430,40]],([x,y,r])=>`<circle cx="${x}" cy="${y}" r="${r*.75}" fill="none" stroke="#7d8b91" stroke-width="${r*.45}"/><circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="#7d8b91" stroke-width="${r*.3}" stroke-dasharray="${r*.39} ${r*.395}"/>`),
+ a:`<path d="M150 330h30v45h-30zM220 330h30v45h-30z" fill="#59666d"/><rect x="132" y="365" width="58" height="20" rx="9" fill="#333d42"/><rect x="210" y="365" width="58" height="20" rx="9" fill="#333d42"/><path d="M125 245q-55 10-50 70M275 245q55-10 48-85" fill="none" stroke="#59666d" stroke-width="18" stroke-linecap="round"/><circle cx="75" cy="318" r="19" fill="#333d42"/><circle cx="323" cy="155" r="19" fill="#333d42"/><rect x="118" y="215" width="164" height="125" rx="20" fill="#f08a24"/><path d="M240 215h22q20 0 20 20v85q0 20-20 20h-22z" fill="#c96a10"/><rect x="146" y="240" width="80" height="50" rx="8" fill="#fff4dc"/><path d="M156 268h16l8-18 12 32 8-14h16" fill="none" stroke="#e8473f" stroke-width="5"/><path d="M200 88V52" stroke="#59666d" stroke-width="8"/><circle cx="200" cy="45" r="14" fill="#e8473f"/><rect x="180" y="195" width="40" height="25" fill="#59666d"/><rect x="108" y="86" width="184" height="116" rx="28" fill="#dfe7ea"/><path d="M255 86h9q28 0 28 28v60q0 28-28 28h-9z" fill="#b5c2c7"/><rect x="126" y="106" width="136" height="76" rx="18" fill="#1f3038"/><circle cx="165" cy="138" r="14" fill="#6ff2e2"/><circle cx="223" cy="138" r="14" fill="#6ff2e2"/>${smile(194,160,16,'#6ff2e2')}`,
+ l:['Visitor detected. Running welcome dance.','I counted the grass. There is a lot of grass.','My left foot is technically a toaster.']},
+{n:'Cinder the dragon',c:'#c92f4a',d:'#5a1a24',sky:['#ff8a3c','#ffd27a'],h:['#8c3140','#521f2f'],
+ bg:`<path d="M40 470L190 190h70l150 280z" fill="#6e2737"/><path d="M190 190h70l14 26q-20 40-36 6-16 60-32 4-12 20-30-10z" fill="#ffe14d"/><circle cx="225" cy="140" r="38" fill="#fff3"/><circle cx="265" cy="95" r="52" fill="#fff3"/><path d="M0 560q200-40 400 0t400-10v50H0z" fill="#ffb52e"/>`,
+ a:`<path d="M130 245Q50 120 22 190q28-2 30 28 26-10 34 20 22-8 44 7zM270 245q80-125 108-55-28-2-30 28-26-10-34 20-22-8-44 7z" fill="#ff9d3b"/><path d="M255 350q90 20 85-50l22 10-20-42-32 26 14 6q0 28-60 12z" fill="#a3203a"/><path d="M120 375q-15-150 80-150t80 150z" fill="#d93a55"/><path d="M235 233q58 30 45 142h-45z" fill="#a3203a"/><path d="M155 375q-8-105 45-105t45 105z" fill="#ffd98a"/><path d="M158 310h84M155 340h90" stroke="#eeb95b" stroke-width="5"/><path d="M150 95l-28-55q46 8 56 45zM250 95l28-55q-46 8-56 45z" fill="#ffe9c2"/><path d="M118 150q0-75 82-75t82 75q14 80-82 80t-82-80z" fill="#d93a55"/><path d="M245 90q37 18 37 60 9 62-52 77 34-60 15-137z" fill="#a3203a"/><ellipse cx="200" cy="192" rx="55" ry="29" fill="#ee6b7d"/><circle cx="182" cy="183" r="5"/><circle cx="218" cy="183" r="5"/>${eye(162,138,19)}${eye(238,138,19)}${smile(200,200,20)}<path d="M112 385q0-24 32-24t32 24zM224 385q0-24 32-24t32 24z" fill="#a3203a"/>`,
+ l:['I do toast, marshmallows and birthday candles.','Careful, I hiccup when I’m happy.','The lava is just a garden feature. Mostly.']},
+{n:'Wisp the ghost',c:'#8e7cc3',d:'#2b2550',sky:['#2f2a63','#7d6bb5'],h:['#40386f','#27224a'],
+ bg:`<circle cx="610" cy="130" r="62" fill="#fff3c9"/><circle cx="590" cy="118" r="10" fill="#ecdca4"/><circle cx="630" cy="150" r="14" fill="#ecdca4"/>`+rep([[110,490,1],[260,455,.6],[570,460,.65],[700,495,1]],([x,y,s])=>`<g transform="translate(${x} ${y}) scale(${s})"><path d="M-40 10v-80q0-42 40-42t40 42v80z" fill="#8d88a8"/><path d="M14-109q26 8 26 39v80H20z" fill="#6c6789"/><path d="M-20-64h32M-20-46h22" stroke="#5a5577" stroke-width="6"/></g>`),
+ a:`<path d="M95 345Q80 80 200 80t105 265q-18 30-36 0-17-24-34 6-18 30-36 0-17-26-35 0-18 28-35-2-18-26-74-4z" fill="#f3f1ff"/><path d="M225 83q92 22 80 262-18 30-36 0-8-12-16-10 20-160-28-252z" fill="#cfc8ee"/><path d="M108 230q-50-10-62 28 32 18 66 8zM296 230q52-20 66 18-32 22-70 14z" fill="#f3f1ff"/><ellipse cx="166" cy="165" rx="15" ry="22" fill="#2b2550"/><ellipse cx="232" cy="165" rx="15" ry="22" fill="#2b2550"/><circle cx="171" cy="157" r="5" fill="#fff"/><circle cx="237" cy="157" r="5" fill="#fff"/><ellipse cx="199" cy="213" rx="16" ry="20" fill="#2b2550"/><ellipse cx="199" cy="223" rx="10" ry="8" fill="#ff8fa8"/><circle cx="138" cy="200" r="13" fill="#ffb9cf"/><circle cx="260" cy="200" r="13" fill="#ffb9cf"/>`,
+ l:['Boo. Sorry, was that too loud?','I’m only scary on weekends.','I walk through walls because I never find the door.']},
+{n:'Inky the octopus',c:'#12a5b5',d:'#0b4560',sky:['#1596bd','#6fdcd9'],h:['#e7c987','#cfa75f'],
+ bg:`<path d="M150 0h90L120 480H0zM430 0h60l80 480H440z" fill="#fff2"/>`+rep([[90,'#ff6f61'],[210,'#ffa04d'],[600,'#e0529c'],[720,'#ff6f61']],([x,c],i)=>`<path d="M${x} 510V${370+i%2*50}M${x} 460q-38-8-38-60M${x} 440q38-8 38-70" fill="none" stroke="${c}" stroke-width="20" stroke-linecap="round"/>`)+rep([[300,120,12],[330,70,7],[520,160,14],[540,95,8]],([x,y,r])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#fff6"/>`),
+ a:`<g fill="none" stroke-width="32" stroke-linecap="round"><path d="M145 270q-20 70-85 50-35-14-22-46M255 270q20 70 85 50 35-14 22-46" stroke="#a8399d"/><path d="M165 280q-5 90-75 88M235 280q5 90 75 88M185 285q0 70-30 88M215 285q0 70 30 88" stroke="#cf54c0"/></g><path d="M100 170Q100 55 200 55t100 115q0 60-35 125H135Q100 230 100 170z" fill="#cf54c0"/><path d="M238 62q62 22 62 108 0 60-35 125h-40q55-120 13-233z" fill="#a8399d"/><ellipse cx="150" cy="95" rx="20" ry="12" transform="rotate(-35 150 95)" fill="#eb8be0"/>${eye(160,188,25)}${eye(240,188,25)}${smile(200,232,24)}<circle cx="125" cy="228" r="11" fill="#ff9fb8"/><circle cx="275" cy="228" r="11" fill="#ff9fb8"/>`,
+ l:['High five! And another. And six more.','I lost a sock. It’s been a long search.','Hold your breath. Only joking, you’re fine.']},
+{n:'Frostine the yeti',c:'#7fc4ea',d:'#24568a',sky:['#6db7e8','#e4f4ff'],h:['#d8ecf8','#fff'],
+ bg:`<path d="M-20 470L160 190l170 280zM420 470l200-300 220 300z" fill="#8bb9d8"/><path d="M160 190l52 86-32-10-22 24-24-24-24 14zM620 170l62 92-36-12-28 30-26-28-30 10z" fill="#fff"/>`+rep([[60,520],[720,525],[190,480]],([x,y])=>`<path d="M${x-45} ${y}l45-70 45 70zM${x-36} ${y-44}l36-60 36 60z" fill="#2f7a68"/><path d="M${x-14} ${y-82}l14-22 14 22z" fill="#fff"/>`),
+ a:`<path d="M118 245q-70 0-62 88 24 16 40-6l40-40zM282 245q70 0 62 88-24 16-40-6l-40-40z" fill="#d9ecf7"/><path d="M95 375q-22-90 8-150-12-150 97-150t97 150q30 60 8 150l-26-16-22 18-28-16-29 18-29-18-28 16-22-18z" fill="#fff"/><path d="M245 86q62 32 52 139 30 60 8 150l-26-16-22 18-14-8q45-150 2-283z" fill="#cbe2f0"/><path d="M135 178q0-62 65-62t65 62-65 56-65-56z" fill="#79b9dd"/><path d="M118 98q-34-30-18-62 14 28 48 36zM282 98q34-30 18-62-14 28-48 36z" fill="#51606e"/>${eye(173,165,17)}${eye(227,165,17)}<path d="M168 198q32 34 64 0z" fill="#1d4468"/><path d="M178 200l7 12 7-9zM222 200l-7 12-7-9z" fill="#fff"/><path d="M110 250q90 44 180 0v28q-90 42-180 0z" fill="#e8473f"/><path d="M235 272h34v66h-34z" fill="#c23230"/>`,
+ l:['Hot chocolate? I only have cold chocolate.','My feet are not big. Yours are small.','I knitted this scarf from a whole other scarf.']},
+{n:'Zib the alien',c:'#5ed16a',d:'#4a1c5e',sky:['#4c1d73','#e0609f'],h:['#b44a8e','#7a2d77'],
+ bg:`<circle cx="160" cy="150" r="62" fill="#ffb86b"/><path d="M66 176q94 26 190-54" fill="none" stroke="#ffe3a8" stroke-width="13" stroke-linecap="round"/><circle cx="640" cy="105" r="28" fill="#8fe3e8"/>`+rep([[330,60],[420,120],[520,50],[720,190],[60,40],[290,210],[560,210]],([x,y])=>`<circle cx="${x}" cy="${y}" r="4" fill="#fff"/>`)+`<ellipse cx="120" cy="530" rx="70" ry="16" fill="#54205a"/><ellipse cx="660" cy="520" rx="85" ry="18" fill="#54205a"/>`,
+ a:`<path d="M165 110Q140 60 110 52M235 110q25-50 55-58M200 95V38" stroke="#3aa34d" stroke-width="9" fill="none"/>${eye(106,48,19)}${eye(294,48,19)}${eye(200,34,21)}<path d="M150 260q-50 20-72-28M250 260q50 20 72-28" stroke="#5ed16a" stroke-width="20" stroke-linecap="round" fill="none"/><path d="M155 360v18M245 360v18" stroke="#3aa34d" stroke-width="28" stroke-linecap="round"/><path d="M112 200q0-112 88-112t88 112-30 165H142Q112 290 112 200z" fill="#5ed16a"/><path d="M234 95q54 26 54 105 0 90-30 165h-40q60-150 16-270z" fill="#3aa34d"/><path d="M148 168q52 74 104 0z" fill="#3a1448"/><path d="M178 196q22-10 44 0-22 18-44 0z" fill="#ff7f9e"/><path d="M162 168h14v11h-14zM222 168h14v11h-14z" fill="#fff"/><g fill="#b7f5a6"><circle cx="160" cy="260" r="13"/><circle cx="188" cy="300" r="9"/><circle cx="150" cy="310" r="7"/></g>`,
+ l:['Take me to your fridge.','I parked on the roof. Is that all right?','On my planet, this square is a whole country.']},
+{n:'Sheriff Spike',c:'#3f9b5b',d:'#7a3b1c',sky:['#4fc0d9','#ffe5a6'],h:['#e79a4b','#d67c36'],
+ bg:`<circle cx="620" cy="120" r="50" fill="#fff3b0"/><path d="M40 480V300h24v-30h120v40h26v170zM580 480V340h30v-40h110v60h30v120z" fill="#c4602f"/><path d="M150 270h34v40h26v170h-60zM690 300h30v60h30v120h-60z" fill="#a34a22"/>`,
+ a:`<path d="M140 270H98q-20 0-20-24v-28M260 285h42q20 0 20-24v-38" fill="none" stroke="#3f9b5b" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/><path d="M130 380V160q0-70 70-70t70 70v220z" fill="#4db36c"/><path d="M228 95q42 14 42 65v220h-42z" fill="#2f7d47"/><path d="M155 230v140M185 260v112M216 230v140" stroke="#2f7d47" stroke-width="5" stroke-dasharray="14 12"/><path d="M75 122q125 44 250 0-14 38-125 38T75 122z" fill="#8a5426"/><path d="M135 132q4-90 34-86 31 18 62 0 30-4 34 86-65 20-130 0z" fill="#b9753a"/><path d="M231 46q30-4 34 86-14 6-32 7 6-54-2-93z" fill="#8a5426"/><path d="M134 112q66 18 132 0v20q-66 20-132 0z" fill="#e8473f"/>${eye(173,186,16)}${eye(227,186,16)}<path d="M200 214q-22-14-50 10 26 14 50 0 24 14 50 0-28-24-50-10z" fill="#5b3218"/><path d="M200 262l8 18 20 2-15 14 5 20-18-11-18 11 5-20-15-14 20-2z" fill="#ffd23f"/>`,
+ l:['This yard’s big enough for the both of us.','Free hugs. Nobody ever takes me up on it.','I’m the law here. The law is: drink water.']},
+{n:'Professor Hoot',c:'#a86b3c',d:'#123b4a',sky:['#123b58','#3f8b8d'],h:['#1e5b56','#123f42'],
+ bg:rep([[120,80],[260,150],[540,70],[650,170],[380,60],[720,60]],([x,y])=>`<path d="M${x} ${y-12}l4 8 8 4-8 4-4 8-4-8-8-4 8-4z" fill="#ffe89a"/>`)+`<path d="M0 0h70q-14 300 20 560H0zM800 0h-80q24 300-10 560h90z" fill="#0e2c33"/><path d="M60 250q80-10 120-50M725 200q-70-6-100-44" stroke="#0e2c33" stroke-width="20" fill="none"/><path d="M110 200q30-60 100-40 10 50-50 60zM690 170q-40-60-100-30 0 50 50 56z" fill="#1e5b56"/>`,
+ a:`<path d="M100 265q-5-140 100-140t100 140-100 115-100-115z" fill="#a86b3c"/><path d="M95 230q-30 80 30 130 25-60 5-130zM305 230q30 80-30 130-25-60-5-130z" fill="#75441f"/><path d="M145 290q0-55 55-55t55 55-55 82-55-82z" fill="#f2d5a4"/><path d="M165 280q12 14 24 0M211 280q12 14 24 0M188 308q12 14 24 0M168 330q12 14 24 0M210 330q12 14 24 0" fill="none" stroke="#c58f55" stroke-width="5"/><circle cx="160" cy="188" r="43" fill="#f2d5a4"/><circle cx="240" cy="188" r="43" fill="#f2d5a4"/>${eye(160,188,29)}${eye(240,188,29)}<g fill="none" stroke="#ffd23f" stroke-width="6"><circle cx="160" cy="188" r="33"/><circle cx="240" cy="188" r="33"/></g><path d="M186 208h28l-14 28z" fill="#f08a24"/><path d="M95 142q105-34 210 0-8 24-105 20T95 142z" fill="#5140a8"/><path d="M130 134Q170 40 250 14q-24 40 22 120-70-18-142 0z" fill="#6a56cc"/><path d="M250 14q-24 40 22 120-22-6-44-8Q214 60 250 14z" fill="#5140a8"/><path d="M190 76l6 13 14 2-10 10 2 14-12-7-12 7 2-14-10-10 14-2z" fill="#ffe89a"/><path d="M160 384v-12M176 384v-12M224 384v-12M240 384v-12" stroke="#f08a24" stroke-width="9" stroke-linecap="round"/>`,
+ l:['Whooo goes there? Ah. A student.','I know nine spells. Eight are for finding my glasses.','Shh. The trees are reading.']},
+{n:'Queen Honey',c:'#f5b916',d:'#6b3c08',sky:['#ffd04a','#fff0b3'],h:['#f2a51d','#d9820f'],
+ bg:rep([[60,120],[164,60],[164,180],[60,240],[640,60],[744,120],[640,180],[744,240]],([x,y],i)=>`<path d="M${x-68} ${y}l34-58h68l34 58-34 58h-68z" fill="${i%3?'#f7b52c':'#ffdd76'}" stroke="#e0961a" stroke-width="7"/>`),
+ a:`<path d="M140 235Q30 140 28 225q4 62 116 42zM260 235q110-95 112-10-4 62-116 42z" fill="#eafaff"/><path d="M256 267q112 20 116-42-40 40-116 24z" fill="#b9e3ef"/><path d="M200 392l-14-24h28z" fill="#3b2412"/><path d="M125 285q0-75 75-75t75 75-75 95-75-95z" fill="#ffc928"/><path d="M127 268h146l2 27H125zM133 320h134l-14 25H147z" fill="#3b2412"/><path d="M170 90Q150 50 122 58M230 90q20-40 48-32" fill="none" stroke="#3b2412" stroke-width="7"/><circle cx="120" cy="58" r="11" fill="#3b2412"/><circle cx="280" cy="58" r="11" fill="#3b2412"/><circle cx="200" cy="157" r="76" fill="#ffd64f"/><path d="M228 86a76 76 0 0 1 0 142q38-70 0-142z" fill="#eda915"/><path d="M152 96l-8-54 32 24 24-36 24 36 32-24-8 54q-48-18-96 0z" fill="#e0529c"/><circle cx="200" cy="72" r="8" fill="#fff"/><circle cx="168" cy="78" r="6" fill="#fff"/><circle cx="232" cy="78" r="6" fill="#fff"/>${eye(170,157,20)}${eye(230,157,20)}${smile(200,190,18)}<circle cx="143" cy="188" r="11" fill="#ff9d7a"/><circle cx="257" cy="188" r="11" fill="#ff9d7a"/>`,
+ l:['You may bow. Or buzz. Buzzing is better.','Every flower here has filled in the right forms.','I am very busy. It’s in the name.']}
+];
+const empty={n:'Nobody here yet',d:'#17402f',sky:['#7fd3ee','#e6f7dc'],h:['#86c65a','#4f9a43'],bg:'<circle cx="640" cy="110" r="48" fill="#ffe26b"/><path d="M0 470V400h30l16-22 16 22v70zM720 470v-70l16-22 16 22h48v70z" fill="#fff"/>',a:''};
+
+const KEY='backyard-ten';
+let S={met:[],order:null,cols:5,turn:0,anchor:null,pos:[0,0]};
+try{Object.assign(S,JSON.parse(localStorage.getItem(KEY))||{})}catch{}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}};
+const shuffle=()=>{const a=cast.map((_,i)=>i);for(let i=9;i;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+if(!S.order)S.order=shuffle();
+const embedded=self!==top;
+let mode='',cur=-1,target=null,watch=null,filt=null,acc=0,audio,lineNo=0,lock;
+
+// Position is kept as metres east/north of the anchor; the map frame is turned by S.turn
+const toMap=([e,n])=>{const t=S.turn*Math.PI/180;return[e*Math.cos(t)-n*Math.sin(t),e*Math.sin(t)+n*Math.cos(t)]};
+const toLand=([x,y])=>{const t=S.turn*Math.PI/180;return[x*Math.cos(t)+y*Math.sin(t),-x*Math.sin(t)+y*Math.cos(t)]};
+const rows=()=>10/S.cols;
+const mid=i=>[(i%S.cols+.5)*10-S.cols*5,rows()*5-(Math.floor(i/S.cols)+.5)*10];
+const gap=(p,i)=>{const[c,d]=mid(i);return Math.hypot(Math.max(0,Math.abs(p[0]-c)-5),Math.max(0,Math.abs(p[1]-d)-5))};
+const compass=b=>['north','north-east','east','south-east','south','south-west','west','north-west'][Math.round(((b%360+360)%360)/45)%8];
+
+const paint=p=>{
+ $('back').innerHTML=`<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="${p.sky[0]}"/><stop offset="1" stop-color="${p.sky[1]}"/></linearGradient></defs><path d="M-800-600h2400V600H-800z" fill="url(#sky)"/><path d="M-800 440Q-300 400 0 440q210-70 430 0t370-20q300-40 800 20v200H-800z" fill="${p.h[0]}"/>${p.bg}<path d="M-800 520q900-60 1300 0t1100-10v140H-800z" fill="${p.h[1]}"/>`;
+ document.body.style.setProperty('--deep',p.d)};
+const tune=(i,all)=>{try{audio??=new(self.AudioContext||webkitAudioContext)();audio.resume();
+ const t=audio.currentTime,base=220*2**(i/7);(all?[0,4,7,12,16,19,24]:[0,[4,3,7,5][i%4],7,12]).forEach((s,k)=>{const o=audio.createOscillator(),g=audio.createGain();o.type=['triangle','square','sawtooth','sine'][i%4];o.frequency.value=base*2**(s/12);g.gain.setValueAtTime(.09,t+k*.11);g.gain.exponentialRampToValueAtTime(.001,t+k*.11+.25);o.connect(g).connect(audio.destination);o.start(t+k*.11);o.stop(t+k*.11+.3)})}catch{}};
+
+const enter=i=>{cur=i;
+ if(i<0){paint(empty);$('name').textContent=empty.n;$('line').textContent=S.met.length>9?'You met all ten. Go back and visit anyone you like.':'Walk into a square and see who turns up.';$('who').tabIndex=-1;$('call').disabled=true;AR.leave();return}
+ const k=S.order[i],p=cast[k],fresh=!S.met.includes(k);
+ if(fresh)S.met.push(k);save();lineNo=0;paint(p);$('who').tabIndex=0;$('call').disabled=false;
+ $('name').textContent=p.n;$('line').textContent=p.l[0]+(fresh&&S.met.length>9?' And that makes ten. You’ve met everyone!':'');
+ AR.spawn(k);tune(k,fresh&&S.met.length>9);try{navigator.vibrate?.(fresh?[80,60,160]:60)}catch{}};
+
+const draw=()=>{
+ const W=S.cols*10,H=rows()*10,p=toMap(S.pos),m=S.cols>5?4:5,vx=-W/2-m,vy=-H/2-m;
+ $('map').setAttribute('viewBox',`${vx} ${vy} ${W+2*m} ${H+2*m}`);
+ const x=Math.max(vx+1.5,Math.min(-vx-1.5,p[0])),y=Math.max(vy+1.5,Math.min(-vy-1.5,-p[1]));
+ $('map').innerHTML=rep(S.order,(k,i)=>{const[c,d]=mid(i),met=S.met.includes(k);
+  return`<rect x="${c-4.7}" y="${-d-4.7}" width="9.4" height="9.4" rx="1.4" fill="${met?cast[k].c:'#ffffff30'}" ${i===cur?'stroke="#fff" stroke-width=".7"':''}/>`+(met?`<svg x="${c-4}" y="${-d-4.2}" width="8" height="8.6" viewBox="0 0 400 400">${cast[k].a}</svg>`:`<text x="${c}" y="${-d+1.6}" text-anchor="middle" font-size="5" font-family="Lilita One,Impact,sans-serif" fill="#fff">?</text>`)})
+ +`<circle cx="${x}" cy="${y}" r="1.6" fill="#1b1b1b" stroke="#fff" stroke-width=".7"/><g transform="translate(${-vx-m/2} ${vy+m/2}) rotate(${-S.turn})"><path d="M0-1.9L1.2 1.4 0 .7-1.2 1.4z" fill="#ffd23f"/></g>`;
+ $('count').textContent=`${S.met.length} of 10 met`;
+ const left=S.order.map((k,i)=>i).filter(i=>!S.met.includes(S.order[i])).sort((a,b)=>gap(p,a)-gap(p,b));
+ let h='Everyone found';
+ if(left.length){const[c,d]=mid(left[0]),dist=Math.max(1,Math.round(gap(p,left[0]))),b=Math.atan2(c-p[0],d-p[1])*180/Math.PI+S.turn;h=`Next: ${dist} m ${compass(b)}`}
+ if(mode==='gps'&&acc>15)h=`Weak GPS signal, ±${Math.round(acc)} m`;
+ $('hint').textContent=h;
+ $('turnl').textContent=`Turn the squares (right side of the map points ${compass(S.turn+90)})`};
+
+const check=()=>{const p=toMap(S.pos);
+ // stay put until clearly out of the current square, so GPS wobble doesn't flicker
+ if(!(cur>=0&&gap(p,cur)<(mode==='gps'?1.5:.01))){const i=S.order.findIndex((_,i)=>gap(p,i)===0);if(i!==cur)enter(i)}
+ draw()};
+
+const open=()=>{$('start').hidden=true;cur=-2;$('map').classList.toggle('tap',mode==='play');check()};
+const fresh=()=>{S.met=[];S.order=shuffle();S.pos=[0,0];target=null};
+let perms=null;try{self.claude?.use?.('permissions')?.then(p=>perms=p)}catch{}
+const lens=async()=>{const s=AR.sensors();if(perms)try{await perms.request(['camera','motion'])}catch{}
+ const ok=await AR.camera();if(!mode){AR.stop();return}
+ $('cam').hidden=!ok;$('lens').hidden=ok;await s;setTimeout(()=>{$('tip').hidden=AR.moving},1500);return ok};
+$('lens').onclick=async()=>{$('lens').textContent='Asking for the camera';const ok=await lens();$('lens').textContent=ok?'Turn camera on':'Camera is blocked here. Try again'};
+const stop=()=>{if(watch!==null)navigator.geolocation.clearWatch(watch);watch=null;lock?.release?.().catch(()=>{});lock=null};
+const awake=async()=>{try{lock=await navigator.wakeLock?.request('screen')}catch{}};
+document.addEventListener('visibilitychange',()=>{if(document.hidden||!mode)return;if(mode==='gps')awake();if(AR.live)$('cam').play().catch(()=>{});else if(!$('cam').hidden)lens()});
+
+const track=isNew=>{stop();mode='gps';filt=null;let count=0;const began=Date.now();
+ $('note').textContent='Finding you. Stand still for a few seconds.';awake();
+ watch=navigator.geolocation.watchPosition(g=>{
+  const{latitude:la,longitude:lo,accuracy:a}=g.coords,now=g.timestamp;acc=a;count++;
+  const R=Math.max(a,3)**2;
+  if(!filt)filt={la,lo,v:R,t:now};
+  else{filt.v+=Math.max(0,Math.min(30,(now-filt.t)/1000))*6;const k=filt.v/(filt.v+R);filt.la+=(la-filt.la)*k;filt.lo+=(lo-filt.lo)*k;filt.v*=1-k;filt.t=now}
+  if(!$('start').hidden){
+   if(a>40){$('note').textContent=`Your phone only knows where you are to within ${Math.round(a)} m. Go outside, and turn on Precise Location for your browser.`;return}
+   if(isNew&&!(count>=3&&a<=12)&&Date.now()-began<10000){$('note').textContent=`Finding you, within ${Math.round(a)} m so far. Stand still.`;return}
+   if(isNew){fresh();S.anchor=[filt.la,filt.lo]}
+   $('note').textContent='';place();save();open();return}
+  place();check()},
+ e=>{if(e.code===1){stop();mode='';AR.stop();$('cam').hidden=true;$('lens').hidden=true;show();$('note').textContent='Location is blocked. Allow it for this site in your browser settings, then try again.'}
+  else if(!$('start').hidden)$('note').textContent='No location signal yet. Try outside, away from buildings.';else $('hint').textContent='Lost GPS signal'},
+ {enableHighAccuracy:true,maximumAge:0,timeout:20000})};
+const place=()=>{const[la,lo]=S.anchor;S.pos=[(filt.lo-lo)*111320*Math.cos(la*Math.PI/180),(filt.la-la)*110574]};
+
+const show=()=>{$('start').hidden=false;$('note').textContent=embedded?'This preview can’t use your location, so you walk by tapping the map. Real walking works once the game is on its own website. The camera works here in most web browsers, but not in the Claude app.':'';
+ $('gps').hidden=embedded||!navigator.geolocation;$('safe').hidden=embedded;$('play').className=embedded?'':'quiet';
+ $('resume').hidden=!S.met.length||(embedded&&!!S.anchor)};
+const wake=()=>{try{audio??=new(self.AudioContext||webkitAudioContext)();audio.resume()}catch{}};
+$('gps').onclick=()=>{wake();track(true);lens()};
+$('play').onclick=()=>{wake();stop();mode='play';lens();fresh();S.anchor=null;S.pos=toLand([0,-rows()*5-3]);save();open()};
+$('resume').onclick=()=>{wake();if(S.anchor){track(false);lens()}else{mode='play';lens();open()}};
+$('menu').onclick=()=>{stop();mode='';AR.stop();$('cam').hidden=true;$('lens').hidden=true;target=null;show()};
+$('opts').onclick=()=>{const h=$('setup').hidden=!$('setup').hidden;$('opts').setAttribute('aria-expanded',!h);$('opts').textContent=h?'Fit to land':'Done'};
+$('shape').value=S.cols;$('turn').value=S.turn;
+$('shape').onchange=e=>{S.cols=+e.target.value;cur=-2;target=null;save();check()};
+$('turn').oninput=e=>{S.turn=+e.target.value;target=null;save();check()};
+const talk=()=>{if(cur<0)return;const p=cast[S.order[cur]];$('line').textContent=p.l[++lineNo%p.l.length];AR.jump()};
+let grab=null;
+$('who').onpointerdown=e=>{grab={x:e.clientX,y:e.clientY,d:0};$('who').setPointerCapture(e.pointerId)};
+$('who').onpointermove=e=>{if(!grab)return;const dx=e.clientX-grab.x,dy=e.clientY-grab.y;grab.d+=Math.abs(dx)+Math.abs(dy);grab.x=e.clientX;grab.y=e.clientY;AR.drag(dx,dy)};
+$('who').onpointerup=e=>{if(grab&&grab.d<12&&AR.hit(e.clientX,e.clientY))talk();grab=null};$('who').onpointercancel=()=>grab=null;
+$('call').onclick=()=>AR.call();
+$('who').onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();talk()}};
+const aim=e=>{if(mode!=='play')return;const q=new DOMPoint(e.clientX,e.clientY).matrixTransform($('map').getScreenCTM().inverse());target=toLand([q.x,-q.y])};
+$('map').onpointerdown=aim;$('map').onpointermove=e=>{if(e.buttons)aim(e)};
+const keys={};
+addEventListener('keydown',e=>{if(e.key.startsWith('Arrow')&&mode==='play'&&!/INPUT|SELECT/.test(e.target.tagName)){keys[e.key]=1;e.preventDefault()}});
+addEventListener('keyup',e=>delete keys[e.key]);addEventListener('blur',()=>{for(const k in keys)delete keys[k]});
+let last=0;
+const step=t=>{const dt=Math.min(.05,(t-last)/1000);last=t;
+ if(mode==='play'){const v=[(keys.ArrowRight|0)-(keys.ArrowLeft|0),(keys.ArrowUp|0)-(keys.ArrowDown|0)],s=11*dt;let moved=false;
+  if(v[0]||v[1]){target=null;const p=toMap(S.pos),l=Math.hypot(...v),lx=S.cols*5+4,ly=rows()*5+4;S.pos=toLand([Math.max(-lx,Math.min(lx,p[0]+v[0]/l*s)),Math.max(-ly,Math.min(ly,p[1]+v[1]/l*s))]);moved=true}
+  else if(target){const a=target[0]-S.pos[0],b=target[1]-S.pos[1],l=Math.hypot(a,b);if(l<=s){S.pos=target;target=null;save()}else S.pos=[S.pos[0]+a/l*s,S.pos[1]+b/l*s];moved=true}
+  if(moved)check()}
+ if($('start').hidden){AR.frame(t);const d=AR.side(),l=$('look');l.hidden=!d;if(d){l.className=d<0?'l':'r';const w=d<0?'Look left':'Look right';if(l.textContent!==w)l.textContent=w}
+  if($('cam').hidden)$('back').setAttribute('viewBox',`${Math.round(Math.sin(AR.heading)*700)} 0 800 600`)}
+ requestAnimationFrame(step)};
+$('parade').innerHTML=rep([[3,0,40,.6],[8,560,40,.6],[5,120,10,.7],[1,410,10,.7],[2,250,0,.76]],([k,x,y,s])=>`<g transform="translate(${x} ${y}) scale(${s})">${cast[k].a}</g>`);
+paint(empty);draw();show();
+try{AR.init($('who'),$('cam'));requestAnimationFrame(step)}catch{$('note').textContent='This browser can’t draw 3D, so the characters can’t appear. Try Safari or Chrome.'}
+}
+</script>
+</body>
+</html>
