@@ -88,7 +88,7 @@ const onTurn=e=>{if(e.alpha===null||e.beta===null)return;const q=pose(e);
 const onNorth=e=>{if(e.alpha===null||e.beta===null)return;const q=pose(e);if(!rel){dev=q;off=0}else if(dev)north(heading(q)-heading(dev))};
 const deaf=()=>{removeEventListener('deviceorientation',onTurn);removeEventListener('deviceorientationabsolute',onNorth);dev=null;off=null;rel=false};
 const sensors=async()=>{deaf();yaw=0;
- try{const ask=self.DeviceOrientationEvent?.requestPermission;if(ask&&await ask.call(DeviceOrientationEvent)!=='granted')return false}catch{return false}
+ try{const ask=self.DeviceOrientationEvent?.requestPermission;if(ask&&await ask.call(DeviceOrientationEvent)!=='granted')console.info('motion not granted')}catch{}
  addEventListener('deviceorientation',onTurn);addEventListener('deviceorientationabsolute',onNorth);return true};
 const camera=async()=>{if(stream?.active)return true;
  try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});video.srcObject=stream;await video.play();return true}
@@ -101,14 +101,16 @@ const flat=(w,h,m,x,z,o)=>{const q=new T.Mesh(new T.PlaneGeometry(w,h),m);q.rota
 const paint=(c,o=1,map=null)=>new T.MeshBasicMaterial({color:c,transparent:true,opacity:o,map,depthWrite:false});
 const digits=[];
 const digit=n=>{if(digits[n])return digits[n];const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');g.font='200px "Lilita One",Impact,sans-serif';g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';g.lineWidth=26;g.strokeStyle='#1b1b1b';g.strokeText(n,128,138);g.fillStyle='#fff';g.fillText(n,128,138);return digits[n]=new T.CanvasTexture(c)};
-// zones: ten colours (null until met); cur: the zone the player is in
+let glow;
+const fade=()=>{if(glow)return glow;const c=document.createElement('canvas');c.width=4;c.height=64;const g=c.getContext('2d'),l=g.createLinearGradient(0,0,0,64);l.addColorStop(0,'#fff0');l.addColorStop(1,'#fff');g.fillStyle=l;g.fillRect(0,0,4,64);return glow=new T.CanvasTexture(c)};
+// colours: one per zone, always shown; cur: the zone the player is in, drawn wider and taller
 const zones=(cols,colours,cur)=>{const key=[cols,colours,cur].join();if(key===gridKey)return;gridKey=key;
  grid.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});grid.clear();
- const rows=10/cols,W=cols*10,H=rows*10,L=.32,white=paint('#ffffff'),dark=paint('#1b1b1b',.75),pop=paint('#ffd23f');
- const mid=i=>[(i%cols+.5)*10-W/2,(Math.floor(i/cols)+.5)*10-H/2];
- colours.forEach((c,i)=>{const[x,z]=mid(i);flat(10,10,paint(c||'#ffffff',(c?.38:.1)+(i===cur?.08:0)),x,z,0);flat(3.4,3.4,paint('#ffffff',.95,digit(i+1)),x,z,4)});
- for(const[m,w,o]of[[dark,L+.2,1],[white,L,2]]){for(let c=0;c<=cols;c++)flat(w,H+w,m,c*10-W/2,0,o);for(let c=0;c<=rows;c++)flat(W+w,w,m,0,c*10-H/2,o)}
- if(cur>=0){const[x,z]=mid(cur),w=L+.1;for(const s of[-5,5]){flat(w,10+w,pop,x+s,z,3);flat(10+w,w,pop,x,z+s,3)}}};
+ const rows=10/cols,W=cols*10,H=rows*10,dark=paint('#101010',.8);
+ colours.forEach((c,i)=>{const x=(i%cols+.5)*10-W/2,z=(Math.floor(i/cols)+.5)*10-H/2,on=i===cur,w=on?.75:.45,e=4.95-w/2,line=paint(c),wall=paint(c,.75,fade()),h=on?.8:.5;wall.side=T.DoubleSide;
+  flat(9.9,9.9,paint(c,on?.26:.15),x,z,0);flat(3.4,3.4,paint('#ffffff',1,digit(i+1)),x,z,4);
+  for(const s of[-1,1]){flat(w+.16,9.9,dark,x+s*(e-.08),z,1);flat(9.9,w+.16,dark,x,z+s*(e-.08),1);flat(w,9.9,line,x+s*e,z,2);flat(9.9,w,line,x,z+s*e,2);
+   for(const side of[0,1]){const q=new T.Mesh(new T.PlaneGeometry(e*2,h),wall);q.position.set(x+(side?s*e:0),h/2,z+(side?0:s*e));q.rotation.y=side?PI/2:0;q.renderOrder=6;grid.add(q)}}})};
 const inView=(p,m=1)=>{V.set(p.x,.6,p.z).project(cam);return V.z<1&&Math.abs(V.x)<m&&V.y>-1&&V.y<(m<1?.6:1)};
 const near=(a,b)=>{const p=cam.position,x=b.x-a.x,z=b.z-a.z,l=x*x+z*z||1,k=Math.max(0,Math.min(1,((p.x-a.x)*x+(p.z-a.z)*z)/l));return Math.hypot(a.x+x*k-p.x,a.z+z*k-p.z)};
 const spotIn=b=>new T.Vector3(b[0]+(Math.random()-.5)*7.6,0,-b[1]+(Math.random()-.5)*7.6);
